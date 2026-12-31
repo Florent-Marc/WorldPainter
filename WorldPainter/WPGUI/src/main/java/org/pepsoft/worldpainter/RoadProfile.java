@@ -15,9 +15,10 @@ import java.util.stream.DoubleStream;
 
 /** Terrain and proposed road elevation against distance along the centreline. */
 final class RoadProfile extends JPanel {
-    RoadProfile(List<RoadGrade.Vertex> vertices, boolean graded) {
+    RoadProfile(List<RoadGrade.Vertex> vertices, boolean graded, RoadTunnel.Options tunnel) {
         this.vertices = vertices;
         this.graded = graded;
+        this.tunnel = tunnel;
         setPreferredSize(new Dimension(560, 240));
     }
 
@@ -27,8 +28,9 @@ final class RoadProfile extends JPanel {
         Graphics2D g = (Graphics2D) graphics.create();
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            double[] range = vertices.stream().flatMapToDouble(vertex -> graded
-                            ? DoubleStream.of(vertex.terrain(), vertex.road()) : DoubleStream.of(vertex.terrain()))
+            double[] range = vertices.stream().flatMapToDouble(vertex -> tunnel != null
+                            ? DoubleStream.of(vertex.terrain(), vertex.road(), vertex.road() + tunnel.roofOffset())
+                            : graded ? DoubleStream.of(vertex.terrain(), vertex.road()) : DoubleStream.of(vertex.terrain()))
                     .filter(Double::isFinite).toArray();
             if (range.length == 0) {
                 g.drawString("No terrain along this route", 20, 32);
@@ -43,6 +45,12 @@ final class RoadProfile extends JPanel {
                 g.setColor(ROAD_COLOUR);
                 g.drawString("Roadbed", left + 75, 20);
             }
+            if (tunnel != null) {
+                g.setColor(ROOF_COLOUR);
+                g.drawString("Tunnel roof", left + 150, 20);
+                g.setColor(LOW_COVER_COLOUR);
+                g.drawString("Thin or missing cover", left + 245, 20);
+            }
             g.setColor(getForeground());
             g.drawString(String.format(Locale.ROOT, "%.1f", max), 6, top + 5);
             g.drawString(String.format(Locale.ROOT, "%.1f", min), 6, top + height);
@@ -54,6 +62,19 @@ final class RoadProfile extends JPanel {
             if (graded) {
                 g.setColor(ROAD_COLOUR);
                 draw(g, RoadGrade.Vertex::road, left, top, width, height, distance, min, max);
+            }
+            if (tunnel != null) {
+                g.setColor(ROOF_COLOUR);
+                draw(g, vertex -> vertex.road() + tunnel.roofOffset(), left, top, width, height, distance, min, max);
+                g.setColor(LOW_COVER_COLOUR);
+                for (RoadGrade.Vertex vertex : vertices) {
+                    double roof = vertex.road() + tunnel.roofOffset();
+                    if (Double.isFinite(roof) && (!Double.isFinite(vertex.terrain()) || vertex.terrain() < roof + 1)) {
+                        int x = left + (int) Math.round(vertex.distance() / Math.max(1, distance) * width);
+                        int y = top + (int) Math.round((max == min ? 0.5 : (max - roof) / (max - min)) * height);
+                        g.fillOval(x - 2, y - 2, 5, 5);
+                    }
+                }
             }
         } finally {
             g.dispose();
@@ -84,5 +105,8 @@ final class RoadProfile extends JPanel {
 
     private final List<RoadGrade.Vertex> vertices;
     private final boolean graded;
+    private final RoadTunnel.Options tunnel;
+    private static final Color ROOF_COLOUR = new Color(0x825bb1);
+    private static final Color LOW_COVER_COLOUR = new Color(0xbe3c29);
     private static final Color ROAD_COLOUR = new Color(0x287baa);
 }

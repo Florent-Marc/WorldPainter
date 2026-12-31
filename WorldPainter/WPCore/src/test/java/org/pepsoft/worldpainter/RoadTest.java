@@ -1,9 +1,16 @@
 package org.pepsoft.worldpainter;
 
 import org.junit.Test;
+import org.pepsoft.worldpainter.layers.ReadOnly;
+import org.pepsoft.worldpainter.exporting.MinecraftWorld;
+import org.pepsoft.minecraft.MC118AnvilChunk;
+import org.pepsoft.minecraft.Material;
+import org.pepsoft.minecraft.Chunk;
 import org.pepsoft.util.undo.UndoManager;
 import org.pepsoft.worldpainter.Road.Node;
 
+import java.lang.reflect.Proxy;
+import java.awt.Rectangle;
 import java.awt.Point;
 import java.io.*;
 import java.util.List;
@@ -182,6 +189,56 @@ public class RoadTest {
     }
 
     @Test
+    public void tunnelKeepsOverlyingTerrainAndHonoursProtectedChunks() {
+        var platform = DefaultPlugin.JAVA_ANVIL_1_19;
+        Tile tile = new Tile(0, 0, -64, 320);
+        for (int x = 0; x < Constants.TILE_SIZE; x++) {
+            for (int y = 0; y < Constants.TILE_SIZE; y++) {
+                tile.setHeight(x, y, (x >= 8 && x < 36) ? 80 : 64);
+            }
+        }
+        tile.setBitLayerValue(ReadOnly.INSTANCE, 32, 32, true);
+        dimension.addTile(tile);
+        Road tunnel = new Road(List.of(new Node(5, 40), new Node(40, 40)), 7,
+                Terrain.ANDESITE, false, null, true, true)
+                .withTunnel(new RoadTunnel.Options(5, RoadTunnel.Lining.STONE_BRICKS, true));
+        dimension.setAttribute(ROADS, List.of(tunnel), true);
+        Road.applyForExport(dimension, null);
+        assertEquals(80, dimension.getHeightAt(15, 40), 0);
+        assertNotSame(Terrain.ANDESITE, dimension.getTerrainAt(15, 40));
+
+        var chunks = new Chunk[3];
+        for (int i = 0; i < chunks.length; i++) {
+            chunks[i] = new MC118AnvilChunk(i, 2, -64, 320);
+            for (int x = 0; x < 16; x++) {
+                for (int z = 0; z < 16; z++) {
+                    for (int y = 63; y <= 80; y++) {
+                        chunks[i].setMaterial(x, y, z, Material.STONE);
+                    }
+                }
+            }
+        }
+        var world = (MinecraftWorld) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {MinecraftWorld.class},
+                (proxy, method, args) -> {
+                    if ("getChunkForEditing".equals(method.getName())) {
+                        int x = (int) args[0], z = (int) args[1];
+                        return z == 2 && x >= 0 && x < chunks.length ? chunks[x] : null;
+                    }
+                    throw new UnsupportedOperationException(method.getName());
+                });
+        RoadTunnel.export(dimension, platform, world, new Rectangle(0, 0, 128, 128));
+        var chunk = chunks[0];
+        assertSame(Material.AIR, chunk.getMaterial(11, 66, 8));
+        assertSame(Material.ANDESITE, chunk.getMaterial(11, 64, 8));
+        assertSame(Material.GLOWSTONE, chunk.getMaterial(11, 70, 8));
+        assertSame(Material.STONE_BRICKS, chunk.getMaterial(11, 66, 12));
+        assertSame(Material.STONE, chunk.getMaterial(11, 80, 8));
+        assertSame(Material.AIR, chunk.getMaterial(4, 70, 8));
+        assertSame(Material.STONE, chunks[2].getMaterial(2, 66, 8));
+    }
+
+    @Test
     public void editUndoRedoAndSave() throws Exception {
         UndoManager history = new UndoManager();
         dimension.registerUndoManager(history);
@@ -191,7 +248,8 @@ public class RoadTest {
         Road bend = new Road(List.of(new Node(0, 0), new Node(10, 10, 70, java.util.UUID.randomUUID(),
                 new Road.Style(9, Terrain.SANDSTONE, Terrain.ANDESITE, false, 3),
                 List.of(new RoadDetail(RoadDetail.Kind.STOP, 0.5, 1, 3))),
-                new Node(20, 0)), 5, Terrain.GRAVEL, true, Terrain.ANDESITE, true, true);
+                new Node(20, 0)), 5, Terrain.GRAVEL, true, Terrain.ANDESITE, true, true)
+                .withTunnel(new RoadTunnel.Options(6, RoadTunnel.Lining.SANDSTONE, false));
         dimension.setAttribute(ROADS, List.of(bend), true);
         assertTrue(history.undo());
         assertEquals(List.of(line), dimension.getAttribute(ROADS));

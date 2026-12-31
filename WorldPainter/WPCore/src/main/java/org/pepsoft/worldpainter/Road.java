@@ -24,13 +24,13 @@ import static org.pepsoft.worldpainter.Constants.TILE_SIZE;
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE_BITS;
 
 /** Editable centreline in block coordinates. Replacing a road is one undoable edit. */
-public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain) implements Serializable, Immutable {
+public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain, RoadTunnel.Options tunnel) implements Serializable, Immutable {
     public Road {
         nodes = List.copyOf(nodes);
         edgeWidth = edgeWidth == 0 ? 1 : edgeWidth;
         lanes = lanes == 0 ? (markings ? 2 : 1) : lanes;
         markingTerrain = markingTerrain == null ? MARKING_TERRAIN : markingTerrain;
-        if (nodes.size() < (loop ? 3 : 1) || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8 || lanes < 1 || lanes > 8) {
+        if ((loop && tunnel != null) || nodes.size() < (loop ? 3 : 1) || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8 || lanes < 1 || lanes > 8) {
             throw new IllegalArgumentException("Invalid road");
         }
     }
@@ -51,6 +51,15 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     public Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings,
                 boolean smooth, boolean slopes, int edgeWidth, boolean loop) {
         this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, 0, null);
+    }
+
+    public Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings,
+                boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain) {
+        this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, null);
+    }
+
+    public Road withTunnel(RoadTunnel.Options options) {
+        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, options);
     }
 
     public static Road roundabout(int x, int y, int radius, Style style, boolean smooth, boolean slopes) {
@@ -116,7 +125,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     }
 
     public Road withNodes(List<Node> points) {
-        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain);
+        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, tunnel);
     }
 
     /**
@@ -362,7 +371,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
 
     /** Called inside the exporter's temporary changes, after applying combined layers. */
     public static void applyForExport(Dimension dimension, Set<Point> selection) {
-        List<Road> roads = dimension.getAttribute(ROADS);
+        List<Road> roads = dimension.getAttribute(ROADS).stream().filter(road -> road.tunnel == null).toList();
         if (roads.isEmpty()) {
             return;
         }
@@ -440,7 +449,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     }
 
     public boolean graded() {
-        return nodes.size() > 1 && (smooth || nodes.stream().anyMatch(node -> node.elevation != null || node.junction != null));
+        return nodes.size() > 1 && (tunnel != null || smooth || nodes.stream().anyMatch(node -> node.elevation != null || node.junction != null));
     }
 
     private static void applySection(Dimension dimension, Set<Point> tiles, Section section, Area crossing,
@@ -497,7 +506,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         }
     }
 
-    private static Terrain configured(Terrain terrain, Terrain fallback) {
+    static Terrain configured(Terrain terrain, Terrain fallback) {
         return terrain.isConfigured() ? terrain : fallback;
     }
 

@@ -24,13 +24,19 @@ public final class RoadGrade {
         for (int i = 0; i < anchors.length; i++) {
             Road.Node node = road.nodeAt(i);
             int index = anchors[i];
+            boolean portal = road.tunnel() != null && (i == 0 || i == anchors.length - 1);
             double target = node.elevation() != null ? node.elevation()
-                    : node.junction() != null && samples.get(index).height != -Float.MAX_VALUE
+                    : (portal || node.junction() != null) && samples.get(index).height != -Float.MAX_VALUE
                     ? samples.get(index).height : Double.NaN;
             if (!Double.isFinite(target)) {
                 continue;
             }
-            target = Math.max(dimension.getMinHeight(), Math.min(dimension.getMaxHeight() - 1, target));
+            int min = dimension.getMinHeight(), max = dimension.getMaxHeight() - 1;
+            if (road.tunnel() != null) {
+                min++;
+                max -= road.tunnel().roofOffset();
+            }
+            target = Math.max(min, Math.min(max, target));
             if (previous < 0 && index > 0) {
                 interpolate(samples, heights, 0, index, heights[0], target);
             } else if (previous >= 0 && index > previous) {
@@ -138,7 +144,7 @@ public final class RoadGrade {
 
     static Projection project(List<Segment> segments, double x, double y) {
         double best = Double.POSITIVE_INFINITY;
-        double height = 0;
+        double height = 0, station = 0;
         for (Segment s : segments) {
             double dx = s.b.x - s.a.x, dy = s.b.y - s.a.y;
             double offsetX = x - s.a.x, offsetY = y - s.a.y;
@@ -148,12 +154,13 @@ public final class RoadGrade {
             if (distance < best) {
                 best = distance;
                 height = s.startHeight + t * (s.endHeight - s.startHeight);
+                station = s.a.distance + t * (s.b.distance - s.a.distance);
             }
         }
-        return Double.isFinite(best) ? new Projection(Math.sqrt(best), height) : null;
+        return Double.isFinite(best) ? new Projection(Math.sqrt(best), height, station) : null;
     }
 
-    record Projection(double distance, double height) {}
+    record Projection(double distance, double height, double station) {}
 
     private record Sample(double x, double y, double distance, float height) {}
 

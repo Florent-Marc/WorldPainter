@@ -761,6 +761,12 @@ public abstract class AbstractWorldExporter implements WorldExporter {
                             (stage, duration) -> exportResults.stats.timings.computeIfAbsent(stage, k -> new AtomicLong()).addAndGet(duration.get()));
                 }
 
+                // Include the generated halo so lighting sees the same tunnel across region boundaries.
+                if (exportResults.chunksGenerated && !dimension.getAnchor().invert) {
+                    RoadTunnel.export(dimension, platform, minecraftWorld,
+                            new Rectangle((regionCoords.x << 9) - 16, (regionCoords.y << 9) - 16, 544, 544));
+                }
+
                 // Post-processing. Fix covered grass blocks, things like that
                 final BlockBasedExportSettings exportSettings = getExportSettings(dimension, platform);
                 long start = System.nanoTime();

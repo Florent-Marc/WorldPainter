@@ -29,3 +29,10 @@ Roads are saved per dimension in the world file. The editor previews the plan vi
 - **Shift-drag** a roundabout to move the entire ring. Select the ring and use **Roundabout radius…** to resize it. Linked approaches follow the moved junctions. Undo reverses each change in one step.
 - Set **Lanes** to 1–8 and enable **Dashed lane separators** to mark the lanes. Width expands when needed to fit the chosen lanes and edges. The same settings apply to a single segment when **Selected segment only** is enabled.
 - **Surface** selects the pavement terrain and **Marking** selects the terrain used for all road paint, including crossings and parking. Both pickers include configured custom terrains. To use a specific Minecraft block, create a custom terrain with that single block and select it in the road tool.
+
+## Road tunnels
+
+- Draw an open road and choose **Tunnel…**. The first and last points are its portals. Set the clear height, lining and optional ceiling lights. Use **Tunnel settings…** to change the settings or clear **Underground road** to restore a surface road.
+- The dashed purple trace marks a tunnel on the map. **Profile…** shows the planned roof and warns where the centreline has less than one block of cover. Exposed roof near the portals is expected. Use **Point Y…** to set the floor elevation where required, and position both portals at the foot of the slope.
+- The tunnel follows the road's grade, with the road surface and lane markings on its floor. It uses a rectangular bore, lined walls and roof, and a short open cut at each mouth. Connect surface approaches at the portal points.
+- Choose a route away from water and other tunnels at the same elevation. The tunnel does not drain water or route itself around underground structures. Roadside parking and driveways apply to surface roads.

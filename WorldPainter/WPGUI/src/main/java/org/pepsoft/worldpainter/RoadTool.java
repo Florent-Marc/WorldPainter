@@ -56,6 +56,10 @@ final class RoadTool extends AbstractOperation {
         radiusButton.addActionListener(e -> resizeRoundabout());
         radiusButton.setToolTipText("Change radius while keeping connected approaches");
         panel.add(radiusButton);
+        tunnelButton.setEnabled(false);
+        tunnelButton.addActionListener(e -> configureTunnel());
+        tunnelButton.setToolTipText("Build an underground road between the first and last points");
+        panel.add(tunnelButton);
         panel.add(setting("Place", mode));
         panel.add(setting("Size", detailSize));
         detailSize.setToolTipText("Marking width, number of parking spaces, entrance width or roundabout radius");
@@ -233,6 +237,9 @@ final class RoadTool extends AbstractOperation {
         profile.setEnabled(selected >= 0);
         remove.setEnabled(selected >= 0);
         radiusButton.setEnabled(selected >= 0 && roads.get(selected).loop());
+        boolean openRoad = selected >= 0 && !roads.get(selected).loop() && roads.get(selected).segmentCount() > 0;
+        tunnelButton.setEnabled(openRoad);
+        tunnelButton.setText(openRoad && roads.get(selected).tunnel() != null ? "Tunnel settings…" : "Tunnel…");
         segmentOnly.setEnabled(hasSegment());
         if (!hasSegment()) {
             segmentOnly.setSelected(false);
@@ -267,7 +274,8 @@ final class RoadTool extends AbstractOperation {
     private Road styled(List<Node> points, Road.Style style) {
         return new Road(points, style.width(), style.surface(), curved.isSelected(), style.edge(),
                 style.markings(), smooth.isSelected(), slopes.isSelected(), style.edgeWidth(),
-                selected >= 0 && roads().get(selected).loop(), style.lanes(), style.markingTerrain());
+                selected >= 0 && roads().get(selected).loop(), style.lanes(), style.markingTerrain(),
+                selected >= 0 ? roads().get(selected).tunnel() : null);
     }
 
     private void updateStyle() {
@@ -391,13 +399,41 @@ final class RoadTool extends AbstractOperation {
         }
     }
 
+    private void configureTunnel() {
+        if (selected < 0 || roads().get(selected).loop() || roads().get(selected).segmentCount() < 1) {
+            return;
+        }
+        Road road = roads().get(selected);
+        RoadTunnel.Options existing = road.tunnel();
+        JCheckBox enabled = new JCheckBox("Underground road", true);
+        JSpinner clearance = new JSpinner(new SpinnerNumberModel(existing == null ? 5 : existing.clearance(), 3, 12, 1));
+        JComboBox<RoadTunnel.Lining> lining = new JComboBox<>(RoadTunnel.Lining.values());
+        if (existing != null) {
+            lining.setSelectedItem(existing.lining());
+        }
+        JCheckBox lighting = new JCheckBox("Recessed ceiling lights", existing == null || existing.lights());
+        JPanel settings = new JPanel();
+        settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+        settings.add(enabled);
+        settings.add(setting("Clear height (blocks)", clearance));
+        settings.add(setting("Wall and ceiling", lining));
+        settings.add(lighting);
+        settings.add(new JLabel("<html>The first and last points are the portals.<br>Use Point Y… to fix an elevation and Profile… to check cover.</html>"));
+        if (JOptionPane.showConfirmDialog(panel, settings, "Road tunnel", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            var options = enabled.isSelected() ? new RoadTunnel.Options((Integer) clearance.getValue(),
+                    (RoadTunnel.Lining) lining.getSelectedItem(), lighting.isSelected()) : null;
+            replace(road.withTunnel(options));
+        }
+    }
+
     private void showProfile() {
         if (selected < 0 || roads().get(selected).nodes().size() < 2) {
             return;
         }
         Road road = roads().get(selected);
         List<RoadGrade.Vertex> vertices = new RoadGrade(getDimension(), road).vertices();
-        JOptionPane.showMessageDialog(panel, new RoadProfile(vertices, road.graded()), "Road elevation profile",
+        JOptionPane.showMessageDialog(panel, new RoadProfile(vertices, road.graded(), road.tunnel()), "Road elevation profile",
                 JOptionPane.PLAIN_MESSAGE);
     }
 
@@ -412,6 +448,14 @@ final class RoadTool extends AbstractOperation {
             return;
         }
         Road other = edited.get(snap.road);
+        if (other.tunnel() != null) {
+            int x = (int) Math.floor(snap.frame.x()), y = (int) Math.floor(snap.frame.y());
+            Node first = other.nodes().get(0), last = other.nodeAt(other.segmentCount());
+            if ((first.x() != x || first.y() != y) && (last.x() != x || last.y() != y)) {
+                Toolkit.getDefaultToolkit().beep();
+                return;
+            }
+        }
         Road split = other.insertPoint(snap.segment, snap.projection.fraction());
         List<Node> target = new ArrayList<>(split.nodes());
         int index = snap.segment;
@@ -488,6 +532,10 @@ final class RoadTool extends AbstractOperation {
         }
         List<Road> edited = new ArrayList<>(roads());
         Road road = edited.get(snap.road);
+        if (road.tunnel() != null && (kind == RoadDetail.Kind.PARKING || kind == RoadDetail.Kind.ENTRANCE)) {
+            Toolkit.getDefaultToolkit().beep();
+            return;
+        }
         List<Node> points = new ArrayList<>(road.nodes());
         Node node = points.get(snap.segment);
         List<RoadDetail> details = new ArrayList<>(node.details());
@@ -645,8 +693,14 @@ final class RoadTool extends AbstractOperation {
             List<Road> drawn = preview != null
                     ? Road.replaceLinked(roads, selected, preview) : roads;
             List<List<Road.Section>> sections = drawn.stream().map(Road::sections).toList();
-            List<Area> crossings = Road.crossings(sections);
+            List<List<Road.Section>> surfaceSections = java.util.stream.IntStream.range(0, drawn.size())
+                    .mapToObj(i -> drawn.get(i).tunnel() == null ? sections.get(i) : List.<Road.Section>of()).toList();
+            List<Area> crossings = Road.crossings(surfaceSections);
             for (int i = 0; i < sections.size(); i++) {
+                if (drawn.get(i).tunnel() != null) {
+                    paintTunnel(g, drawn.get(i), scale);
+                    continue;
+                }
                 for (Road.Section section : sections.get(i)) {
                     Area surface = new Area(section.inner());
                     Area crossing = new Area(section.outer());
@@ -668,6 +722,9 @@ final class RoadTool extends AbstractOperation {
                 }
             }
             for (Road road : drawn) {
+                if (road.tunnel() != null) {
+                    continue;
+                }
                 for (RoadDetail.Geometry detail : road.detailGeometry()) {
                     if (detail.pavement() != null) {
                         g.setColor(terrainColour(detail.surface()));
@@ -696,6 +753,30 @@ final class RoadTool extends AbstractOperation {
         } finally {
             g.dispose();
         }
+    }
+
+    private static void paintTunnel(Graphics2D graphics, Road road, float scale) {
+        Graphics2D g = (Graphics2D) graphics.create();
+        try {
+            g.setColor(new Color(0x706057ac, true));
+            road.sections().forEach(section -> g.fill(section.outer()));
+            g.setColor(new Color(0xe4ddff));
+            g.setStroke(new BasicStroke(1.5f / scale, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
+                    10, new float[] {5 / scale, 4 / scale}, 0));
+            g.draw(road.path());
+            g.setStroke(new BasicStroke(2 / scale));
+            int last = road.segmentCount() - 1;
+            paintPortal(g, new RoadDetail.Alignment(road.path(0, 1)).frame(0), road.styleAt(0).width());
+            paintPortal(g, new RoadDetail.Alignment(road.path(last, last + 1)).frame(1), road.styleAt(last).width());
+        } finally {
+            g.dispose();
+        }
+    }
+
+    private static void paintPortal(Graphics2D g, RoadDetail.Frame frame, int width) {
+        double half = width / 2.0 + 1;
+        g.draw(new java.awt.geom.Line2D.Double(frame.x() - frame.dy() * half, frame.y() + frame.dx() * half,
+                frame.x() + frame.dy() * half, frame.y() - frame.dx() * half));
     }
 
     private Color terrainColour(Terrain terrain) {
@@ -744,6 +825,7 @@ final class RoadTool extends AbstractOperation {
     private final JButton elevation = new JButton("Point Y…");
     private final JButton profile = new JButton("Profile…");
     private int selected = -1, dragging = -1, point = -1;
+    private final JButton tunnelButton = new JButton("Tunnel…");
     private final JButton radiusButton = new JButton("Roundabout radius…");
     private Node ringDragStart;
     private Road preview;
