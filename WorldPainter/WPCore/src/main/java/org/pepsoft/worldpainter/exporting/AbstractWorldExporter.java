@@ -38,7 +38,10 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import static java.util.function.Function.identity;
 import static java.util.stream.Collectors.toMap;
@@ -131,7 +134,6 @@ public abstract class AbstractWorldExporter implements WorldExporter {
                 .collect(toMap(identity(), d -> setupDimensionForExport(d, selectedTiles)));
         try {
             // Determine regions to export
-            int lowestRegionX = Integer.MAX_VALUE, highestRegionX = Integer.MIN_VALUE, lowestRegionZ = Integer.MAX_VALUE, highestRegionZ = Integer.MIN_VALUE;
             final Set<Point> regions = new HashSet<>(), exportedRegions = new HashSet<>();
             if (tilesSelected) {
                 // Sanity check
@@ -141,18 +143,6 @@ public abstract class AbstractWorldExporter implements WorldExporter {
                     int regionX = tile.x >> 2;
                     int regionZ = tile.y >> 2;
                     regions.add(new Point(regionX, regionZ));
-                    if (regionX < lowestRegionX) {
-                        lowestRegionX = regionX;
-                    }
-                    if (regionX > highestRegionX) {
-                        highestRegionX = regionX;
-                    }
-                    if (regionZ < lowestRegionZ) {
-                        lowestRegionZ = regionZ;
-                    }
-                    if (regionZ > highestRegionZ) {
-                        highestRegionZ = regionZ;
-                    }
                 }
             } else {
                 for (Point tileCoords: combined.getTileCoords()) {
@@ -164,18 +154,6 @@ public abstract class AbstractWorldExporter implements WorldExporter {
                             int regionX = (tileCoords.x + dx) >> 2;
                             int regionZ = (tileCoords.y + dy) >> 2;
                             regions.add(new Point(regionX, regionZ));
-                            if (regionX < lowestRegionX) {
-                                lowestRegionX = regionX;
-                            }
-                            if (regionX > highestRegionX) {
-                                highestRegionX = regionX;
-                            }
-                            if (regionZ < lowestRegionZ) {
-                                lowestRegionZ = regionZ;
-                            }
-                            if (regionZ > highestRegionZ) {
-                                highestRegionZ = regionZ;
-                            }
                         }
                     }
                 }
@@ -184,127 +162,84 @@ public abstract class AbstractWorldExporter implements WorldExporter {
                         int regionX = tileCoords.x >> 2;
                         int regionZ = tileCoords.y >> 2;
                         regions.add(new Point(regionX, regionZ));
-                        if (regionX < lowestRegionX) {
-                            lowestRegionX = regionX;
-                        }
-                        if (regionX > highestRegionX) {
-                            highestRegionX = regionX;
-                        }
-                        if (regionZ < lowestRegionZ) {
-                            lowestRegionZ = regionZ;
-                        }
-                        if (regionZ > highestRegionZ) {
-                            highestRegionZ = regionZ;
-                        }
                     }
                 }
             }
 
-            // Sort the regions to export the first two rows together, and then
-            // row by row, to get the optimum tempo of performing fixups
-            java.util.List<Point> sortedRegions = new ArrayList<>(regions.size());
-            if (lowestRegionZ == highestRegionZ) {
-                // No point in sorting it
-                sortedRegions.addAll(regions);
-            } else {
-                for (int x = lowestRegionX; x <= highestRegionX; x++) {
-                    for (int z = lowestRegionZ; z <= (lowestRegionZ + 1); z++) {
-                        Point regionCoords = new Point(x, z);
-                        if (regions.contains(regionCoords)) {
-                            sortedRegions.add(regionCoords);
-                        }
-                    }
-                }
-                for (int z = lowestRegionZ + 2; z <= highestRegionZ; z++) {
-                    for (int x = lowestRegionX; x <= highestRegionX; x++) {
-                        Point regionCoords = new Point(x, z);
-                        if (regions.contains(regionCoords)) {
-                            sortedRegions.add(regionCoords);
-                        }
-                    }
-                }
-            }
+            final List<Point> sortedRegions = orderRegions(regions);
 
             final Map<Point, List<Fixup>> fixups = new HashMap<>();
-            final ExecutorService executor = createExecutorService("exporting", sortedRegions.size());
-            final RuntimeException[] exception = new RuntimeException[1];
+            final int workers = chooseThreadCountForExport("exporting", sortedRegions.size());
+            final ExecutorService executor = createWorkerPool("exporting", workers);
+            final AtomicReference<RuntimeException> exception = new AtomicReference<>();
             final ParallelProgressManager parallelProgressManager = (progressReceiver != null) ? new ParallelProgressManager(progressReceiver, regions.size()) : null;
             final AtomicBoolean abort = new AtomicBoolean();
             try {
-                // Export each individual region
-                for (Point region: sortedRegions) {
-                    final Point regionCoords = region;
-                    executor.execute(() -> {
-                        if (abort.get()) {
+                dispatchRegions(executor, workers, sortedRegions, abort, region -> {
+                    ProgressReceiver progressReceiver1 = (parallelProgressManager != null) ? parallelProgressManager.createProgressReceiver() : null;
+                    if (progressReceiver1 != null) {
+                        try {
+                            progressReceiver1.checkForCancellation();
+                        } catch (OperationCancelled e) {
+                            abort.set(true);
                             return;
                         }
-                        ProgressReceiver progressReceiver1 = (parallelProgressManager != null) ? parallelProgressManager.createProgressReceiver() : null;
-                        if (progressReceiver1 != null) {
-                            try {
-                                progressReceiver1.checkForCancellation();
-                            } catch (OperationCancelled e) {
-                                abort.set(true);
-                                return;
-                            }
-                        }
-                        try {
-                            final int minHeight = dimension.getMinHeight(), maxHeight = dimension.getMaxHeight();
-                            final Map<Layer, LayerExporter> exporters = getExportersForRegion(combined, regionCoords);
-                            final Map<Layer, LayerExporter> ceilingExporters = (ceiling != null) ? getExportersForRegion(ceiling, region) : null;
-                            final WorldPainterChunkFactory chunkFactory = new WorldPainterChunkFactory(combined, exporters, platform, maxHeight);
-                            final WorldPainterChunkFactory ceilingChunkFactory = (ceiling != null) ? new WorldPainterChunkFactory(ceiling, ceilingExporters, platform, maxHeight) : null;
+                    }
+                    try {
+                        final int minHeight = dimension.getMinHeight(), maxHeight = dimension.getMaxHeight();
+                        final Map<Layer, LayerExporter> exporters = getExportersForRegion(combined, region);
+                        final Map<Layer, LayerExporter> ceilingExporters = (ceiling != null) ? getExportersForRegion(ceiling, region) : null;
+                        final WorldPainterChunkFactory chunkFactory = new WorldPainterChunkFactory(combined, exporters, platform, maxHeight);
+                        final WorldPainterChunkFactory ceilingChunkFactory = (ceiling != null) ? new WorldPainterChunkFactory(ceiling, ceilingExporters, platform, maxHeight) : null;
 
-                            WorldRegion worldRegion = new WorldRegion(regionCoords.x, regionCoords.y, minHeight, maxHeight, platform);
-                            ExportResults exportResults = null;
-                            try {
-                                exportResults = exportRegion(worldRegion, combined, ceiling, regionCoords, tilesSelected, exporters, ceilingExporters, chunkFactory, ceilingChunkFactory, (progressReceiver1 != null) ? new SubProgressReceiver(progressReceiver1, 0.0f, 0.9f) : null);
+                        WorldRegion worldRegion = new WorldRegion(region.x, region.y, minHeight, maxHeight, platform);
+                        ExportResults exportResults = null;
+                        try {
+                            exportResults = exportRegion(worldRegion, combined, ceiling, region, tilesSelected, exporters, ceilingExporters, chunkFactory, ceilingChunkFactory, (progressReceiver1 != null) ? new SubProgressReceiver(progressReceiver1, 0.0f, 0.9f) : null);
+                            if (logger.isDebugEnabled()) {
+                                logger.debug("Generated region " + region.x + "," + region.y);
+                            }
+                            if (exportResults.chunksGenerated) {
+                                synchronized (collectedStats) {
+                                    collectedStats.landArea += exportResults.stats.landArea;
+                                    collectedStats.surfaceArea += exportResults.stats.surfaceArea;
+                                    collectedStats.waterArea += exportResults.stats.waterArea;
+                                    exportResults.stats.timings.forEach(
+                                            (layer, duration) -> collectedStats.timings.computeIfAbsent(layer, k -> new AtomicLong()).addAndGet(duration.get()));
+                                }
+                            }
+                        } finally {
+                            if ((exportResults != null) && exportResults.chunksGenerated) {
+                                long saveStart = System.nanoTime();
+                                worldRegion.save(worldDir, dim);
+                                long saveDuration = System.nanoTime() - saveStart;
+                                collectedStats.timings.computeIfAbsent(DISK_WRITING, k -> new AtomicLong()).addAndGet(saveDuration);
                                 if (logger.isDebugEnabled()) {
-                                    logger.debug("Generated region " + regionCoords.x + "," + regionCoords.y);
-                                }
-                                if (exportResults.chunksGenerated) {
-                                    synchronized (collectedStats) {
-                                        collectedStats.landArea += exportResults.stats.landArea;
-                                        collectedStats.surfaceArea += exportResults.stats.surfaceArea;
-                                        collectedStats.waterArea += exportResults.stats.waterArea;
-                                        exportResults.stats.timings.forEach(
-                                                (layer, duration) -> collectedStats.timings.computeIfAbsent(layer, k -> new AtomicLong()).addAndGet(duration.get()));
-                                    }
-                                }
-                            } finally {
-                                if ((exportResults != null) && exportResults.chunksGenerated) {
-                                    long saveStart = System.nanoTime();
-                                    worldRegion.save(worldDir, dim);
-                                    long saveDuration = System.nanoTime() - saveStart;
-                                    collectedStats.timings.computeIfAbsent(DISK_WRITING, k -> new AtomicLong()).addAndGet(saveDuration);
-                                    if (logger.isDebugEnabled()) {
-                                        logger.debug("Saving region took {} ms", saveDuration / 1_000_000);
-                                    }
-                                }
-                            }
-                            synchronized (fixups) {
-                                if ((exportResults.fixups != null) && (!exportResults.fixups.isEmpty())) {
-                                    fixups.put(new Point(regionCoords.x, regionCoords.y), exportResults.fixups);
-                                }
-                                exportedRegions.add(regionCoords);
-                            }
-                            performFixupsIfNecessary(worldDir, combined, regions, fixups, exportedRegions, collectedStats, progressReceiver1);
-                        } catch (Throwable t) {
-                            if (chainContains(t, OperationCancelled.class)) {
-                                logger.debug("Operation cancelled on thread {} (message: \"{}\")", Thread.currentThread().getName(), t.getMessage());
-                            } else {
-                                logger.error(t.getClass().getSimpleName() + " while exporting region {},{} (message: \"{}\")", region.x, region.y, t.getMessage(), t);
-                            }
-                            abort.set(true);
-                            if (progressReceiver1 != null) {
-                                progressReceiver1.exceptionThrown(t);
-                            } else {
-                                if (exception[0] == null) {
-                                    exception[0] = new RuntimeException(t.getClass().getSimpleName() + " while exporting region" + region.x + "," + region.y, exception[0]);
+                                    logger.debug("Saving region took {} ms", saveDuration / 1_000_000);
                                 }
                             }
                         }
-                    });
-                }
+                        synchronized (fixups) {
+                            if ((exportResults.fixups != null) && (!exportResults.fixups.isEmpty())) {
+                                fixups.put(new Point(region.x, region.y), exportResults.fixups);
+                            }
+                            exportedRegions.add(region);
+                        }
+                        performFixupsIfNecessary(worldDir, combined, regions, fixups, exportedRegions, collectedStats, progressReceiver1);
+                    } catch (Throwable t) {
+                        if (chainContains(t, OperationCancelled.class)) {
+                            logger.debug("Operation cancelled on thread {} (message: \"{}\")", Thread.currentThread().getName(), t.getMessage());
+                        } else {
+                            logger.error(t.getClass().getSimpleName() + " while exporting region {},{} (message: \"{}\")", region.x, region.y, t.getMessage(), t);
+                        }
+                        abort.set(true);
+                        if (progressReceiver1 != null) {
+                            progressReceiver1.exceptionThrown(t);
+                        } else {
+                            exception.compareAndSet(null, new RuntimeException("Error exporting region " + region.x + "," + region.y, t));
+                        }
+                    }
+                });
             } finally {
                 executor.shutdown();
                 try {
@@ -316,8 +251,8 @@ public abstract class AbstractWorldExporter implements WorldExporter {
 
             // If there is a progress receiver then we have reported any exceptions to it, but if not then we should
             // rethrow the recorded exception, if any
-            if (exception[0] != null) {
-                throw exception[0];
+            if (exception.get() != null) {
+                throw exception.get();
             }
 
             if (! abort.get()) {
@@ -895,6 +830,37 @@ public abstract class AbstractWorldExporter implements WorldExporter {
         }
     }
 
+    // Keep at most one task per worker in the executor. A completed worker
+    // claims the next region so slow regions never block unrelated work.
+    static void dispatchRegions(ExecutorService executor, int workers, List<Point> regions,
+                                AtomicBoolean abort, Consumer<Point> export) {
+        AtomicInteger next = new AtomicInteger();
+        for (int i = 0; i < workers; i++) {
+            executor.execute(() -> {
+                while (!abort.get()) {
+                    int index = next.getAndIncrement();
+                    if (index >= regions.size()) {
+                        return;
+                    }
+                    export.accept(regions.get(index));
+                }
+            });
+        }
+    }
+
+    // Schedule just the populated regions, even if they are very far apart.
+    // Interleave the first two rows by X so workers can start fixups early.
+    static List<Point> orderRegions(Set<Point> regions) {
+        List<Point> ordered = new ArrayList<>(regions);
+        IntSummaryStatistics rows = regions.stream().mapToInt(p -> p.y).summaryStatistics();
+        if (rows.getMin() < rows.getMax()) {
+            int secondRow = rows.getMin() + 1;
+            ordered.sort(Comparator.comparingInt((Point p) -> Math.max(p.y, secondRow))
+                    .thenComparingInt(p -> p.x).thenComparingInt(p -> p.y));
+        }
+        return ordered;
+    }
+
     protected boolean isReadyForFixups(Set<Point> regionsToExport, Set<Point> exportedRegions, Point coords) {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dy = -1; dy <= 1; dy++) {
@@ -1020,7 +986,11 @@ public abstract class AbstractWorldExporter implements WorldExporter {
     }
 
     protected final ExecutorService createExecutorService(String operation, int jobCount) {
-        return MDCThreadPoolExecutor.newFixedThreadPool(chooseThreadCountForExport(operation, jobCount), new ThreadFactory() {
+        return createWorkerPool(operation, chooseThreadCountForExport(operation, jobCount));
+    }
+
+    private ExecutorService createWorkerPool(String operation, int workers) {
+        return MDCThreadPoolExecutor.newFixedThreadPool(workers, new ThreadFactory() {
             @Override
             public synchronized Thread newThread(Runnable r) {
                 Thread thread = new Thread(threadGroup, r, operation.toLowerCase().replaceAll("\\s+", "-") + "-" + nextID++);

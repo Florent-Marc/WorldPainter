@@ -87,22 +87,26 @@ public final class TerrainPaint extends AbstractPaint {
                 }
             }
         } else {
-            // The bounding box of the brush straddles more than one tile; paint to the dimension
-            if (dither) {
-                for (int y = y1; y <= y2; y++) {
-                    for (int x = x1; x <= x2; x++) {
-                        final float strength = dynamicLevel * getStrength(centreX, centreY, x, y);
-                        if ((strength > 0.95f) || (Math.random() < strength)) {
-                            dimension.setTerrainAt(x, y, terrain);
-                        }
-                    }
-                }
-            } else {
-                for (int y = y1; y <= y2; y++) {
-                    for (int x = x1; x <= x2; x++) {
-                        final float strength = dynamicLevel * getFullStrength(centreX, centreY, x, y);
-                        if (strength > 0.75f) {
-                            dimension.setTerrainAt(x, y, terrain);
+            // Keep the original stroke order for filters and dithering. Resolve a
+            // tile only on the first write in each span, so empty spans stay clean.
+            for (int y = y1; y <= y2; y++) {
+                for (int tileX = tileX1; tileX <= tileX2; tileX++) {
+                    final int start = Math.max(x1, tileX << TILE_SIZE_BITS);
+                    final int end = Math.min(x2, (tileX << TILE_SIZE_BITS) | TILE_SIZE_MASK);
+                    Tile tile = null;
+                    boolean resolved = false;
+                    for (int x = start; x <= end; x++) {
+                        final float strength = dynamicLevel * (dither
+                                ? getStrength(centreX, centreY, x, y)
+                                : getFullStrength(centreX, centreY, x, y));
+                        if (dither ? ((strength > 0.95f) || (Math.random() < strength)) : (strength > 0.75f)) {
+                            if (! resolved) {
+                                tile = dimension.getTileForEditing(tileX, y >> TILE_SIZE_BITS);
+                                resolved = true;
+                            }
+                            if (tile != null) {
+                                tile.setTerrain(x & TILE_SIZE_MASK, y & TILE_SIZE_MASK, terrain);
+                            }
                         }
                     }
                 }

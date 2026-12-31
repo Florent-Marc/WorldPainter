@@ -144,7 +144,7 @@ public class PackedArrayCube<T> {
         // Create the palette. We have to do this first, because otherwise we don't know how many bits the indices will
         // be and therefore how big to make the data array
         final Map<T, Integer> reversePalette = new HashMap<>();
-        final List<T> palette = new LinkedList<>();
+        final List<T> palette = new ArrayList<>();
         for (T value: values) {
             if (value == null) {
                 value = nullSubstitute;
@@ -180,49 +180,30 @@ public class PackedArrayCube<T> {
                     | ((long) (reversePalette.get(substituteNull(values[i + 14], nullSubstitute))) << 56)
                     | ((long) (reversePalette.get(substituteNull(values[i + 15], nullSubstitute))) << 60);
             }
+        } else if (straddleLongs) {
+            // Legacy block states form one continuous stream of bits.
+            data = new long[64 * paletteIndexSize];
+            for (int i = 0; i < arraySize; i++) {
+                final int offset = i * paletteIndexSize;
+                final int shift = offset & 63;
+                final long index = reversePalette.get(substituteNull(values[i], nullSubstitute));
+                data[offset >>> 6] |= index << shift;
+                if (shift + paletteIndexSize > 64) {
+                    data[(offset >>> 6) + 1] = index >>> (64 - shift);
+                }
+            }
         } else {
-            if (straddleLongs) {
-                final BitSet dataBits = new BitSet(arraySize * paletteIndexSize);
-                for (int i = 0; i < arraySize; i++) {
-                    final int offset = i * paletteIndexSize;
-                    final int index = reversePalette.get(substituteNull(values[i], nullSubstitute));
-                    for (int j = 0; j < paletteIndexSize; j++) {
-                        if ((index & (1 << j)) != 0) {
-                            dataBits.set(offset + j);
-                        }
-                    }
+            // Since 1.16 the final unused bits of each long are padding.
+            final int wordsPerLong = 64 / paletteIndexSize;
+            data = new long[(arraySize + wordsPerLong - 1) / wordsPerLong];
+            for (int word = 0, i = 0; word < data.length; word++) {
+                long packed = 0;
+                final int end = Math.min(i + wordsPerLong, arraySize);
+                for (int shift = 0; i < end; i++, shift += paletteIndexSize) {
+                    final long index = reversePalette.get(substituteNull(values[i], nullSubstitute));
+                    packed |= index << shift;
                 }
-                final long[] dataArray = dataBits.toLongArray();
-                // Pad with zeros if necessary TODOMC118 why?
-                final int requiredLength = 64 * paletteIndexSize; // TODOMC118 where does this 64 come from?
-                if (dataArray.length != requiredLength) {
-                    final long[] expandedArray = new long[requiredLength];
-                    System.arraycopy(dataArray, 0, expandedArray, 0, dataArray.length);
-                    data = expandedArray;
-                } else {
-                    data = dataArray;
-                }
-            } else {
-                final int wordsPerLong = 64 / paletteIndexSize;
-                final int dataSize = arraySize / wordsPerLong + (((arraySize % wordsPerLong) == 0) ? 0 : 1); // Round up
-                final BitSet dataBits = new BitSet(dataSize * 64);
-                for (int i = 0; i < arraySize; i++) {
-                    final int offset = (i / wordsPerLong) * 64 + (i % wordsPerLong) * paletteIndexSize;
-                    final int index = reversePalette.get(substituteNull(values[i], nullSubstitute));
-                    for (int j = 0; j < paletteIndexSize; j++) {
-                        if ((index & (1 << j)) != 0) {
-                            dataBits.set(offset + j);
-                        }
-                    }
-                }
-                final long[] dataArray = dataBits.toLongArray();
-                if (dataArray.length == dataSize) {
-                    data = dataArray;
-                } else {
-                    // If the last bits of the BitSet are zero, toLongArray() does not return those longs, but
-                    // Minecraft can't handle that
-                    data = Arrays.copyOf(dataArray, dataSize);
-                }
+                data[word] = packed;
             }
         }
         return new PackedData(data, palette.toArray((T[]) Array.newInstance(type, palette.size())));

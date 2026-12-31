@@ -370,6 +370,13 @@ public class Tile extends InstanceKeeper implements Serializable, UndoListener, 
 
     public void setTerrain(int x, int y, Terrain terrain) {
         synchronized (this) {
+            // Repainting identical terrain must not copy a whole tile into undo history.
+            if (undoManager != null && terrain != null) {
+                ensureReadable(TERRAIN);
+                if (this.terrain[x | (y << TILE_SIZE_BITS)] == (byte) terrain.ordinal()) {
+                    return;
+                }
+            }
             ensureWriteable(TERRAIN);
             // Sanity checks because of NPE's observed in the wild from this method
             if (this.terrain == null) {
