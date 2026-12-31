@@ -47,10 +47,7 @@ public abstract class SymmetricBrush extends AbstractBrush {
 
     @Override
     public void setLevel(float level) {
-        if (level != this.level) {
-            this.level = level;
-            cacheStrengths();
-        }
+        this.level = level;
     }
 
     public final boolean isRotationallySymmetric() {
@@ -59,7 +56,7 @@ public abstract class SymmetricBrush extends AbstractBrush {
 
     @Override
     public final float getStrength(int dx, int dy) {
-        return strengthCache[Math.abs(dx)][Math.abs(dy)];
+        return getFullStrength(dx, dy) * level;
     }
     
     @Override
@@ -75,60 +72,29 @@ public abstract class SymmetricBrush extends AbstractBrush {
     @Override
     public SymmetricBrush clone() {
         SymmetricBrush clone = (SymmetricBrush) super.clone();
-        if (strengthCache != null) {
-            clone.strengthCache = ObjectUtils.clone(strengthCache);
-        }
-        if (fullStrengthCache != null) {
-            if (fullStrengthCache == strengthCache) {
-                clone.fullStrengthCache = clone.strengthCache;
-            } else {
-                clone.fullStrengthCache = ObjectUtils.clone(fullStrengthCache);
-            }
-        }
+        clone.fullStrengthCache = ObjectUtils.clone(fullStrengthCache);
         return clone;
     }
-    
+
     protected abstract float calcStrength(int dx, int dy);
-    
+
     private void cacheStrengths() {
-        if ((radius != cachedRadius) || (level != cachedLevel)) {
-            // No need to allocate a new array if there is one already and the
-            // data will fit in it:
-            if ((strengthCache == null) || (strengthCache.length < (radius + 1))) {
-                strengthCache = new float[radius + 1][radius + 1];
+        if ((fullStrengthCache == null) || (fullStrengthCache.length < radius + 1)) {
+            fullStrengthCache = new float[radius + 1][radius + 1];
+        }
+        for (int dx = 0; dx <= radius; dx++) {
+            for (int dy = 0; dy <= radius; dy++) {
+                fullStrengthCache[dx][dy] = calcStrength(dx, dy);
             }
-            // Only update the full strength cache if necessary
-            if (radius != cachedRadius) {
-                // No need to allocate a new array if there is one already and the
-                // data will fit in it:
-                if ((fullStrengthCache == null) || (fullStrengthCache.length < (radius + 1))) {
-                    fullStrengthCache = new float[radius + 1][radius + 1];
-                }
-                for (int dx = 0; dx <= radius; dx++) {
-                    for (int dy = 0; dy <= radius; dy++) {
-                        float strength = calcStrength(dx, dy);
-                        strengthCache[dx][dy] = strength * level;
-                        fullStrengthCache[dx][dy] = strength;
-                    }
-                }
-            } else {
-                for (int dx = 0; dx <= radius; dx++) {
-                    for (int dy = 0; dy <= radius; dy++) {
-                        strengthCache[dx][dy] = calcStrength(dx, dy) * level;
-                    }
-                }
-            }
-            cachedRadius = radius;
-            cachedLevel = level;
         }
     }
 
     protected final boolean rotationallySymmetric;
     protected final BrushShape brushShape;
 
-    private int radius, cachedRadius = -1;
-    private float[][] strengthCache, fullStrengthCache;
-    private float level = 1.0f, cachedLevel = -1.0f;
+    private int radius;
+    private float[][] fullStrengthCache;
+    private float level = 1.0f;
 
     public static final SymmetricBrush CONSTANT_CIRCLE = new RadialBrush("Constant Circle", BrushShape.CIRCLE, true) {
         @Override

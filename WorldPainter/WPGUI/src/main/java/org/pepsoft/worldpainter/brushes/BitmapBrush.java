@@ -11,7 +11,6 @@ import javax.imageio.ImageIO;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.awt.image.DataBufferByte;
-import java.awt.image.RescaleOp;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -46,12 +45,12 @@ public final class BitmapBrush extends AbstractBrush {
 
     @Override
     public float getStrength(int dx, int dy) {
-        return getData().buffer.getElem(0, dx + radius + (dy + radius) * diameter) / 255f;
+        return strengths[getData().getElem(0, dx + radius + (dy + radius) * diameter)];
     }
 
     @Override
     public float getFullStrength(int dx, int dy) {
-        return getData().fullStrengthBuffer.getElem(0, dx + radius + (dy + radius) * diameter) / 255f;
+        return getData().getElem(0, dx + radius + (dy + radius) * diameter) / 255f;
     }
     
     @Override
@@ -79,8 +78,7 @@ public final class BitmapBrush extends AbstractBrush {
         if (level != this.level) {
             logger.debug("{{}} level going from {} to {}", getName(), this.level, level);
             this.level = level;
-            rescaleOp = new RescaleOp(level, 0, null);
-            dataReference = null;
+            strengths = createStrengths(level);
         }
     }
 
@@ -89,8 +87,8 @@ public final class BitmapBrush extends AbstractBrush {
         return BrushShape.BITMAP;
     }
 
-    private Data getData() {
-        Data data = (dataReference != null) ? dataReference.get() : null;
+    private DataBufferByte getData() {
+        DataBufferByte data = (dataReference != null) ? dataReference.get() : null;
         if (data == null) {
             logger.debug("{{}} data not present; (re)creating data", getName());
             data = createData();
@@ -99,7 +97,7 @@ public final class BitmapBrush extends AbstractBrush {
         return data;
     }
 
-    private Data createData() {
+    private DataBufferByte createData() {
         BufferedImage image = this.image;
         if (image == null) {
             image = (imageReference != null) ? imageReference.get() : null;
@@ -117,15 +115,18 @@ public final class BitmapBrush extends AbstractBrush {
         } finally {
             g2.dispose();
         }
-        Data data = new Data();
-        data.fullStrengthBuffer = (DataBufferByte) fullStrengthMask.getRaster().getDataBuffer();
-        if (level < 1.0f) {
-            BufferedImage mask = rescaleOp.filter(fullStrengthMask, null);
-            data.buffer = (DataBufferByte) mask.getRaster().getDataBuffer();
-        } else {
-            data.buffer = data.fullStrengthBuffer;
+        return (DataBufferByte) fullStrengthMask.getRaster().getDataBuffer();
+    }
+
+    // Match the truncation of RescaleOp on a byte mask. Replace the table
+    // instead of modifying it since cloned brushes can share the previous one.
+    private static float[] createStrengths(float level) {
+        float[] table = new float[256];
+        for (int i = 0; i < table.length; i++) {
+            int value = (level < 1.0f) ? Math.max(0, (int) (i * level)) : i;
+            table[i] = value / 255f;
         }
-        return data;
+        return table;
     }
 
     private BufferedImage loadImage(File imageFile) {
@@ -147,14 +148,10 @@ public final class BitmapBrush extends AbstractBrush {
     private final File imageFile;
     private final BufferedImage image; // Used when the image is loaded from a stream and cannot be recreated
     private Reference<BufferedImage> imageReference; // Used when the image is loaded from a file and can be reloaded
-    private Reference<Data> dataReference;
+    private Reference<DataBufferByte> dataReference;
     private int radius, diameter = 1;
     private float level = 1.0f;
-    private RescaleOp rescaleOp = new RescaleOp(1.0f, 0, null);
+    private float[] strengths = createStrengths(level);
 
     private static final Logger logger = LoggerFactory.getLogger(BitmapBrush.class);
-
-    static class Data {
-        DataBufferByte fullStrengthBuffer, buffer;
-    }
 }
