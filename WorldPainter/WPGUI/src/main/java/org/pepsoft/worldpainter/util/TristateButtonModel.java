@@ -1,27 +1,38 @@
 package org.pepsoft.worldpainter.util;
 
-public class TristateButtonModel extends com.jidesoft.swing.TristateButtonModel {
-    public void setTristateMode(boolean tristateMode) {
-        this.tristateMode = tristateMode;
-        if ((! tristateMode) && isMixed()) {
-            setState(TristateCheckBox.STATE_UNSELECTED);
-        }
-    }
-    
-    public boolean isTristateMode() {
-        return tristateMode;
-    }
-    
-    @Override
-    protected int getNextState(int current) {
-        if ((! tristateMode) && isSelected()) {
-            return TristateCheckBox.STATE_UNSELECTED;
-        } else {
-            return super.getNextState(current);
-        }
-    }
-    
-    private boolean tristateMode = true;
+import javax.swing.JToggleButton;
 
-    private static final long serialVersionUID = 1L;
+public class TristateButtonModel extends JToggleButton.ToggleButtonModel {
+    public void setTristateMode(boolean enabled) {
+        tristateMode = enabled;
+        if (!enabled && mixed) {
+            setSelected(false);
+        }
+    }
+
+    public boolean isTristateMode() { return tristateMode; }
+    public boolean isMixed() { return mixed; }
+
+    public void setMixed(boolean value) {
+        super.setSelected(false);
+        mixed = value;
+        fireStateChanged();
+    }
+
+    @Override public void setSelected(boolean selected) {
+        // ToggleButtonModel changes selection on release while the button is armed.
+        if (isArmed() && tristateMode && isSelected()) {
+            setMixed(true);
+        } else {
+            boolean wasMixed = mixed;
+            mixed = false;
+            super.setSelected(selected && !(wasMixed && isArmed()));
+            if (wasMixed) {
+                fireStateChanged();
+            }
+        }
+    }
+
+    private boolean mixed;
+    private boolean tristateMode = true;
 }

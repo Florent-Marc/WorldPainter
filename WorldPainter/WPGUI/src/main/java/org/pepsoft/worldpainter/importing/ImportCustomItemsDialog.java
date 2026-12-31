@@ -5,8 +5,8 @@
  */
 package org.pepsoft.worldpainter.importing;
 
-import com.jidesoft.swing.CheckBoxTreeCellRenderer;
-import com.jidesoft.swing.CheckBoxTreeSelectionModel;
+import javax.swing.tree.DefaultTreeSelectionModel;
+import org.pepsoft.worldpainter.util.TristateCheckBox;
 import org.pepsoft.worldpainter.ColourScheme;
 import org.pepsoft.worldpainter.World2;
 import org.pepsoft.worldpainter.WorldPainterDialog;
@@ -23,6 +23,67 @@ import java.util.List;
  * @author Pepijn Schmitz
  */
 public class ImportCustomItemsDialog extends WorldPainterDialog implements TreeSelectionListener {
+    private final DefaultTreeSelectionModel checks = new DefaultTreeSelectionModel();
+
+    private final java.util.Map<Object, List<TreePath>> leafPaths = new java.util.IdentityHashMap<>();
+
+    private List<TreePath> indexLeaves(TreePath path) {
+        List<TreePath> leaves = new java.util.ArrayList<>();
+        Object node = path.getLastPathComponent();
+        if (treeModel.isLeaf(node)) {
+            leaves.add(path);
+        } else {
+            for (int i = 0; i < treeModel.getChildCount(node); i++) {
+                leaves.addAll(indexLeaves(path.pathByAddingChild(treeModel.getChild(node, i))));
+            }
+        }
+        leafPaths.put(node, leaves);
+        return leaves;
+    }
+
+    private void toggle(TreePath path) {
+        if (path == null) {
+            return;
+        }
+        List<TreePath> leaves = leafPaths.get(path.getLastPathComponent());
+        if (leaves.stream().allMatch(checks::isPathSelected)) {
+            checks.removeSelectionPaths(leaves.toArray(TreePath[]::new));
+        } else {
+            checks.addSelectionPaths(leaves.toArray(TreePath[]::new));
+        }
+        treeCustomItems.repaint();
+    }
+
+    private void installChecks(CustomItemsTreeCellRenderer renderer) {
+        JPanel row = new JPanel(new BorderLayout());
+        TristateCheckBox check = new TristateCheckBox();
+        row.add(check, BorderLayout.WEST);
+        row.add(renderer, BorderLayout.CENTER);
+        treeCustomItems.setCellRenderer((tree, value, selected, expanded, leaf, index, focus) -> {
+            List<TreePath> leaves = leafPaths.getOrDefault(value, List.of());
+            long count = leaves.stream().filter(checks::isPathSelected).count();
+            check.setSelected(count > 0 && count == leaves.size());
+            if (count > 0 && count < leaves.size()) {
+                check.setMixed(true);
+            }
+            renderer.getTreeCellRendererComponent(tree, value, selected, expanded, leaf, index, focus);
+            return row;
+        });
+        treeCustomItems.addMouseListener(new java.awt.event.MouseAdapter() {
+            @Override public void mousePressed(java.awt.event.MouseEvent e) {
+                if (SwingUtilities.isLeftMouseButton(e)) {
+                    toggle(treeCustomItems.getPathForLocation(e.getX(), e.getY()));
+                }
+            }
+        });
+        treeCustomItems.getInputMap().put(KeyStroke.getKeyStroke("SPACE"), "toggle");
+        treeCustomItems.getActionMap().put("toggle", new AbstractAction() {
+            @Override public void actionPerformed(java.awt.event.ActionEvent e) {
+                toggle(treeCustomItems.getLeadSelectionPath());
+            }
+        });
+    }
+
     /**
      * Creates new form ImportCustomItemsDialog
      */
@@ -30,14 +91,13 @@ public class ImportCustomItemsDialog extends WorldPainterDialog implements TreeS
         super(parent);
         
         initComponents();
-        ((CheckBoxTreeCellRenderer) treeCustomItems.getCellRenderer()).setActualTreeRenderer(new CustomItemsTreeCellRenderer(colourScheme));
         treeModel = new CustomItemsTreeModel(world, itemType);
-        treeCustomItems.getCheckBoxTreeSelectionModel().setModel(treeModel);
         treeCustomItems.setModel(treeModel);
+        indexLeaves(new TreePath(treeModel.getRoot()));
+        installChecks(new CustomItemsTreeCellRenderer(colourScheme));
         expandAll(treeCustomItems);
-        CheckBoxTreeSelectionModel checkBoxTreeSelectionModel = treeCustomItems.getCheckBoxTreeSelectionModel();
-        checkBoxTreeSelectionModel.addSelectionPath(new TreePath(treeModel.getRoot()));
-        checkBoxTreeSelectionModel.addTreeSelectionListener(this);
+        checks.addTreeSelectionListener(this);
+        toggle(new TreePath(treeModel.getRoot()));
         labelWorld.setText(world.getName());
 
         getRootPane().setDefaultButton(buttonOK);
@@ -48,7 +108,7 @@ public class ImportCustomItemsDialog extends WorldPainterDialog implements TreeS
     }
 
     public List<Object> getSelectedItems() {
-        return treeModel.getSelectedItems(treeCustomItems.getCheckBoxTreeSelectionModel().getSelectionPaths());
+        return treeModel.getSelectedItems(checks.getSelectionPaths());
     }
 
     // TreeSelectionListener
@@ -65,7 +125,7 @@ public class ImportCustomItemsDialog extends WorldPainterDialog implements TreeS
     }
 
     private void setControlStates() {
-        buttonOK.setEnabled(treeCustomItems.getCheckBoxTreeSelectionModel().getSelectionCount() > 0);
+        buttonOK.setEnabled(checks.getSelectionCount() > 0);
     }
     
     /**
@@ -83,7 +143,7 @@ public class ImportCustomItemsDialog extends WorldPainterDialog implements TreeS
         buttonCancel = new javax.swing.JButton();
         buttonOK = new javax.swing.JButton();
         jScrollPane1 = new javax.swing.JScrollPane();
-        treeCustomItems = new com.jidesoft.swing.CheckBoxTree();
+        treeCustomItems = new javax.swing.JTree();
 
         setDefaultCloseOperation(javax.swing.WindowConstants.DISPOSE_ON_CLOSE);
         setTitle("Import Custom Items");
@@ -108,7 +168,7 @@ public class ImportCustomItemsDialog extends WorldPainterDialog implements TreeS
             }
         });
 
-        treeCustomItems.setSelectionModel(null);
+
         jScrollPane1.setViewportView(treeCustomItems);
 
         javax.swing.GroupLayout layout = new javax.swing.GroupLayout(getContentPane());
@@ -170,7 +230,7 @@ public class ImportCustomItemsDialog extends WorldPainterDialog implements TreeS
     private javax.swing.JLabel jLabel3;
     private javax.swing.JScrollPane jScrollPane1;
     private javax.swing.JLabel labelWorld;
-    private com.jidesoft.swing.CheckBoxTree treeCustomItems;
+    private javax.swing.JTree treeCustomItems;
     // End of variables declaration//GEN-END:variables
 
     private final CustomItemsTreeModel treeModel;

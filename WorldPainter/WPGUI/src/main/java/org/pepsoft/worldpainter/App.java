@@ -5,8 +5,7 @@
 
 package org.pepsoft.worldpainter;
 
-import com.jidesoft.docking.*;
-import com.jidesoft.swing.JideLabel;
+import io.github.andrewauclair.moderndocking.DockingRegion;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.Nullable;
 import org.pepsoft.minecraft.Direction;
@@ -91,8 +90,6 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.zip.GZIPInputStream;
 
-import static com.jidesoft.docking.DockContext.DOCK_SIDE_EAST;
-import static com.jidesoft.docking.DockContext.DOCK_SIDE_WEST;
 import static java.awt.Color.BLACK;
 import static java.awt.Color.WHITE;
 import static java.awt.GridBagConstraints.HORIZONTAL;
@@ -143,7 +140,7 @@ import static org.pepsoft.worldpainter.util.BiomeUtils.getBiomeScheme;
 @SuppressWarnings("MagicConstant")
 public final class App extends JFrame implements BrushControl,
         BiomesViewerFrame.SeedListener, BrushOptions.Listener, CustomBiomeListener,
-        DockableHolder, PropertyChangeListener, Dimension.Listener, Tile.Listener, MapDragControl {
+        PropertyChangeListener, Dimension.Listener, Tile.Listener, MapDragControl {
     private App() {
         super((mode == Mode.WORLDPAINTER) ? "WorldPainter" : "MinecraftMapEditor"); // NOI18N
 
@@ -461,12 +458,7 @@ public final class App extends JFrame implements BrushControl,
                 currentUndoManager = null;
             }
 
-            Map<String, byte[]> layoutData = config.getJideLayoutData();
-            if (layoutData == null) {
-                layoutData = new HashMap<>();
-            }
-            layoutData.put(this.dimension.getId().toString(), dockingManager.getLayoutRawData());
-            config.setJideLayoutData(layoutData);
+            savePanelLayout();
 
             // Remove the existing custom object layers and save the list of custom layers to the dimension to preserve
             // layers which aren't currently in use
@@ -672,12 +664,10 @@ public final class App extends JFrame implements BrushControl,
             updateZoomLabel();
             updateRadiusLabel();
 
-            final Map<String, byte[]> layoutData = config.getJideLayoutData();
+            final Map<String, byte[]> layoutData = config.getDockingLayoutData();
             final String key = dimension.getId().toString();
             if ((layoutData != null) && layoutData.containsKey(key)) {
                 dockingManager.loadLayoutFrom(new ByteArrayInputStream(layoutData.get(key)));
-                // This works around a bug in JIDE that otherwise causes painting to be shifted if this resulted in
-                // resized docks:
                 view.componentResized(new ComponentEvent(view, COMPONENT_RESIZED));
             }
 
@@ -1839,13 +1829,6 @@ public final class App extends JFrame implements BrushControl,
         }
     }
     
-    // DockableHolder
-
-    @Override
-    public DockingManager getDockingManager() {
-        return dockingManager;
-    }
-
     // JFrame
 
     @Override
@@ -1861,8 +1844,26 @@ public final class App extends JFrame implements BrushControl,
         super.setTitle(sb.toString());
     }
 
+    // Take the Swing snapshot on the event thread, outside the world I/O task.
+    private void savePanelLayout() {
+        if (dimension != null) {
+            try {
+                Configuration config = Configuration.getInstance();
+                Map<String, byte[]> layouts = config.getDockingLayoutData();
+                if (layouts == null) {
+                    layouts = new HashMap<>();
+                }
+                layouts.put(dimension.getId().toString(), dockingManager.getLayoutRawData());
+                config.setDockingLayoutData(layouts);
+            } catch (RuntimeException e) {
+                logger.warn("Could not save panel layout", e);
+            }
+        }
+    }
+
     void exit() {
         if (saveIfNecessary()) {
+            savePanelLayout();
             System.exit(0);
         }
     }
@@ -1904,7 +1905,7 @@ public final class App extends JFrame implements BrushControl,
         Terrain.setCustomMaterial(index, customMaterial);
 
         if (customTerrainPanel == null) {
-            dockingManager.addFrame(new DockableFrameBuilder(createCustomTerrainPanel(), "Custom Terrain", DOCK_SIDE_WEST, 3).withId("customTerrain").scrollable().build());
+            dockingManager.addFrame(new DockableFrameBuilder(createCustomTerrainPanel(), "Custom Terrain", DockingRegion.WEST, 3).withId("customTerrain").scrollable().build());
         }
 
         JToggleButton newButton = createTerrainButton(Terrain.getCustomTerrain(index));
@@ -2356,19 +2357,13 @@ public final class App extends JFrame implements BrushControl,
                             throw new IOException("Could not move " + tempFile.getName() + " to " + normalisedFile.getName() + "; world is saved as " + tempFile.getName());
                         }
 
-                        Map<String, byte[]> layoutData = config.getJideLayoutData();
-                        if (layoutData == null) {
-                            layoutData = new HashMap<>();
-                        }
-                        layoutData.put(dimension.getId().toString(), dockingManager.getLayoutRawData());
-                        config.setJideLayoutData(layoutData);
-
                         return null;
                     } catch (IOException e) {
                         throw new RuntimeException("I/O error saving file (message: " + e.getMessage() + ")", e);
                     }
                 }
             }, NOT_CANCELABLE);
+            savePanelLayout();
 
             // Log an event
             final EventVO event = new EventVO(EVENT_KEY_ACTION_SAVE_WORLD).addTimestamp();
@@ -2701,21 +2696,7 @@ public final class App extends JFrame implements BrushControl,
         TiledImageViewerContainer viewContainer = new TiledImageViewerContainer(privateRootPane);
 
         // Set up docking framework
-        JPanel contentContainer = new JPanel(new BorderLayout());
-        getContentPane().add(contentContainer, BorderLayout.CENTER);
-        dockingManager = new DefaultDockingManager(this, contentContainer);
-        if (SystemUtils.isLinux()) {
-            // On Linux, at least in the GTK look and feel, the default
-            // (whatever it is) doesn't work; nothing is displayed
-            dockingManager.setOutlineMode(DockingManager.MIX_OUTLINE_MODE);
-        }
-        dockingManager.setGroupAllowedOnSidePane(false);
-        dockingManager.setTabbedPaneCustomizer(tabbedPane -> tabbedPane.setTabPlacement(JTabbedPane.LEFT));
-        // Stop JIDE from swallowing the Esc key
-        dockingManager.getMainContainer().unregisterKeyboardAction(getKeyStroke(VK_ESCAPE, 0));
-        Workspace workspace = dockingManager.getWorkspace();
-        workspace.setLayout(new BorderLayout());
-        workspace.add(viewContainer, BorderLayout.CENTER);
+        dockingManager = new DockingManager(this, viewContainer);
 
         setJMenuBar(createMenuBar());
         
@@ -2725,38 +2706,38 @@ public final class App extends JFrame implements BrushControl,
 
         scrollController.install();
 
-        dockingManager.addFrame(new DockableFrameBuilder(createToolPanel(), "Tools", DOCK_SIDE_WEST, 1).build());
+        dockingManager.addFrame(new DockableFrameBuilder(createToolPanel(), "Tools", DockingRegion.WEST, 1).build());
 
-        dockingManager.addFrame(new DockableFrameBuilder(createToolSettingsPanel(), "Tool Settings", DOCK_SIDE_WEST, 2).expand().scrollable().build());
+        dockingManager.addFrame(new DockableFrameBuilder(createToolSettingsPanel(), "Tool Settings", DockingRegion.WEST, 2).expand().scrollable().build());
 
-        dockingManager.addFrame(new DockableFrameBuilder(createLayerPanel(), "Layers", DOCK_SIDE_WEST, 3).build());
+        dockingManager.addFrame(new DockableFrameBuilder(createLayerPanel(), "Layers", DockingRegion.WEST, 3).build());
 
-        dockingManager.addFrame(new DockableFrameBuilder(createTerrainPanel(), "Terrain", DOCK_SIDE_WEST, 3).build());
+        dockingManager.addFrame(new DockableFrameBuilder(createTerrainPanel(), "Terrain", DockingRegion.WEST, 3).build());
 
-        biomesPanelFrame = new DockableFrameBuilder(createBiomesPanelContainer(), "Biomes", DOCK_SIDE_WEST, 3).scrollable().build();
+        biomesPanelFrame = new DockableFrameBuilder(createBiomesPanelContainer(), "Biomes", DockingRegion.WEST, 3).scrollable().build();
         dockingManager.addFrame(biomesPanelFrame);
 
-        dockingManager.addFrame(new DockableFrameBuilder(createAnnotationsPanel(), "Annotations", DOCK_SIDE_WEST, 3).build());
+        dockingManager.addFrame(new DockableFrameBuilder(createAnnotationsPanel(), "Annotations", DockingRegion.WEST, 3).build());
 
-        dockingManager.addFrame(new DockableFrameBuilder(createBrushPanel(), "Brushes", DOCK_SIDE_EAST, 1).build());
+        dockingManager.addFrame(new DockableFrameBuilder(createBrushPanel(), "Brushes", DockingRegion.EAST, 1).build());
 
         if (customBrushes.containsKey(CUSTOM_BRUSHES_DEFAULT_TITLE)) {
-            dockingManager.addFrame(new DockableFrameBuilder(createCustomBrushPanel(CUSTOM_BRUSHES_DEFAULT_TITLE, customBrushes.get(CUSTOM_BRUSHES_DEFAULT_TITLE)), "Custom Brushes", DOCK_SIDE_EAST, 1).withId("customBrushesDefault").scrollable().build());
+            dockingManager.addFrame(new DockableFrameBuilder(createCustomBrushPanel(CUSTOM_BRUSHES_DEFAULT_TITLE, customBrushes.get(CUSTOM_BRUSHES_DEFAULT_TITLE)), "Custom Brushes", DockingRegion.EAST, 1).withId("customBrushesDefault").scrollable().build());
         }
         for (Map.Entry<String, BrushGroup> entry: customBrushes.entrySet()) {
             if (entry.getKey().equals(CUSTOM_BRUSHES_DEFAULT_TITLE)) {
                 continue;
             }
-            dockingManager.addFrame(new DockableFrameBuilder(createCustomBrushPanel(entry.getKey(), entry.getValue()), entry.getKey(), DOCK_SIDE_EAST, 1).withId("customBrushes." + entry.getKey()).scrollable().build());
+            dockingManager.addFrame(new DockableFrameBuilder(createCustomBrushPanel(entry.getKey(), entry.getValue()), entry.getKey(), DockingRegion.EAST, 1).withId("customBrushes." + entry.getKey()).scrollable().build());
         }
         
-        dockingManager.addFrame(new DockableFrameBuilder(createBrushSettingsPanel(), "Brush Settings", DOCK_SIDE_EAST, 2).withId("brushSettings").build());
+        dockingManager.addFrame(new DockableFrameBuilder(createBrushSettingsPanel(), "Brush Settings", DockingRegion.EAST, 2).withId("brushSettings").build());
 
         infoPanel = createInfoPanel();
-        dockingManager.addFrame(new DockableFrameBuilder(infoPanel, "Info", DOCK_SIDE_EAST, 2).withId("infoPanel").expand().withIcon(loadScaledIcon("information")).build());
+        dockingManager.addFrame(new DockableFrameBuilder(infoPanel, "Info", DockingRegion.EAST, 2).withId("infoPanel").expand().withIcon(loadScaledIcon("information")).build());
 
-        if (config.getDefaultJideLayoutData() != null) {
-            dockingManager.loadLayoutFrom(new ByteArrayInputStream(config.getDefaultJideLayoutData()));
+        if (config.getDefaultDockingLayoutData() != null) {
+            dockingManager.loadLayoutFrom(new ByteArrayInputStream(config.getDefaultDockingLayoutData()));
         } else {
             dockingManager.resetToDefault();
         }
@@ -3186,15 +3167,11 @@ public final class App extends JFrame implements BrushControl,
         GridBagConstraints constraints = new GridBagConstraints();
         constraints.insets = new Insets(1, 1, 1, 1);
 
-        JideLabel label = new JideLabel("Show");
-        label.setOrientation(SwingConstants.VERTICAL);
-        label.setClockwise(false);
+        VerticalLabel label = new VerticalLabel("Show");
         label.setMinimumSize(label.getPreferredSize());
         constraints.anchor = GridBagConstraints.SOUTH;
         layerPanel.add(label, constraints);
-        label = new JideLabel("Solo");
-        label.setOrientation(SwingConstants.VERTICAL);
-        label.setClockwise(false);
+        label = new VerticalLabel("Solo");
         label.setMinimumSize(label.getPreferredSize());
         layerPanel.add(label, constraints);
         constraints.gridwidth = GridBagConstraints.REMAINDER;
@@ -4207,7 +4184,7 @@ public final class App extends JFrame implements BrushControl,
         menuItem.setMnemonic('a');
         workspaceLayoutMenu.add(menuItem);
 
-        ACTION_LOAD_LAYOUT.setEnabled(config.getDefaultJideLayoutData() != null);
+        ACTION_LOAD_LAYOUT.setEnabled(config.getDefaultDockingLayoutData() != null);
         menuItem = new JMenuItem(ACTION_LOAD_LAYOUT);
         menuItem.setMnemonic('l');
         workspaceLayoutMenu.add(menuItem);
@@ -6590,7 +6567,7 @@ public final class App extends JFrame implements BrushControl,
             if (JOptionPane.showConfirmDialog(App.this, "Are you sure you want to reset the workspace?", "Confirm Workspace Reset", YES_NO_OPTION) == YES_OPTION) {
                 dockingManager.resetToDefault();
                 Configuration config = Configuration.getInstance();
-                config.setDefaultJideLayoutData(null);
+                config.setDefaultDockingLayoutData(null);
                 ACTION_LOAD_LAYOUT.setEnabled(false);
             }
         }
@@ -6603,8 +6580,8 @@ public final class App extends JFrame implements BrushControl,
             if (JOptionPane.showConfirmDialog(App.this, "Are you sure you want to reset the workspace for all worlds?", "Confirm Workspace Reset", YES_NO_OPTION) == YES_OPTION) {
                 dockingManager.resetToDefault();
                 Configuration config = Configuration.getInstance();
-                config.setDefaultJideLayoutData(null);
-                config.setJideLayoutData(null);
+                config.setDefaultDockingLayoutData(null);
+                config.setDockingLayoutData(null);
                 ACTION_LOAD_LAYOUT.setEnabled(false);
             }
         }
@@ -6614,8 +6591,8 @@ public final class App extends JFrame implements BrushControl,
         @Override
         protected void performAction(ActionEvent e) {
             Configuration config = Configuration.getInstance();
-            if (config.getDefaultJideLayoutData() != null) {
-                dockingManager.loadLayoutFrom(new ByteArrayInputStream(config.getDefaultJideLayoutData()));
+            if (config.getDefaultDockingLayoutData() != null) {
+                dockingManager.loadLayoutFrom(new ByteArrayInputStream(config.getDefaultDockingLayoutData()));
             }
         }
     };
@@ -6624,7 +6601,7 @@ public final class App extends JFrame implements BrushControl,
         @Override
         protected void performAction(ActionEvent e) {
             Configuration config = Configuration.getInstance();
-            config.setDefaultJideLayoutData(dockingManager.getLayoutRawData());
+            config.setDefaultDockingLayoutData(dockingManager.getLayoutRawData());
             ACTION_LOAD_LAYOUT.setEnabled(true);
             showInfo(App.this, "Workspace layout saved", "Workspace layout saved");
         }

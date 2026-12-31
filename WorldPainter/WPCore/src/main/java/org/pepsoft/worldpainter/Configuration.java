@@ -551,6 +551,22 @@ public final class Configuration implements Serializable, EventLogger, Minecraft
         this.jideLayoutData = jideLayoutData;
     }
 
+    public synchronized byte[] getDefaultDockingLayoutData() {
+        return defaultDockingLayoutData;
+    }
+
+    public synchronized void setDefaultDockingLayoutData(byte[] defaultDockingLayoutData) {
+        this.defaultDockingLayoutData = defaultDockingLayoutData;
+    }
+
+    public synchronized Map<String, byte[]> getDockingLayoutData() {
+        return dockingLayoutData;
+    }
+
+    public synchronized void setDockingLayoutData(Map<String, byte[]> dockingLayoutData) {
+        this.dockingLayoutData = dockingLayoutData;
+    }
+
     public synchronized LookAndFeel getLookAndFeel() {
         return lookAndFeel;
     }
@@ -1003,8 +1019,6 @@ public final class Configuration implements Serializable, EventLogger, Minecraft
             overlayType = OverlayType.SCALE_ON_LOAD;
         }
         if (version < 12) {
-            defaultJideLayoutData = null;
-            jideLayoutData = null;
             showCalloutCount = 3;
         }
         if (version < 13) {
@@ -1300,8 +1314,12 @@ public final class Configuration implements Serializable, EventLogger, Minecraft
     private int defaultGameType;
     @Deprecated
     private String defaultGeneratorOptions;
+    // Retain the original serialised fields for users who switch back to a legacy build.
     private byte[] defaultJideLayoutData;
     private Map<String, byte[]> jideLayoutData;
+    // Modern Docking application XML, including floating windows and auto-hidden panels.
+    private byte[] defaultDockingLayoutData;
+    private Map<String, byte[]> dockingLayoutData;
     private LookAndFeel lookAndFeel;
     private OverlayType overlayType = OverlayType.OPTIMISE_ON_LOAD;
     private int showCalloutCount = 3;

@@ -61,8 +61,6 @@ public class CopySelectionOperation extends MouseOrTabletOperation {
         }
         dimension.setEventsInhibited(true);
         try {
-            // TODO: opening the progress dialog (and presumeably any dialog)
-            // causes the JIDE docking framework to malfunction
 //            ProgressDialog.executeTask(SwingUtilities.getWindowAncestor(getView()), new ProgressTask<Void>() {
 //                @Override
 //                public String getName() {

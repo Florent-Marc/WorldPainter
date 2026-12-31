@@ -5,9 +5,9 @@
  */
 package org.pepsoft.worldpainter.palettes;
 
-import com.jidesoft.docking.DockContext;
-import com.jidesoft.docking.DockableFrame;
-import com.jidesoft.swing.JideLabel;
+import io.github.andrewauclair.moderndocking.DockingRegion;
+import org.pepsoft.worldpainter.util.DockableFrame;
+import org.pepsoft.worldpainter.util.VerticalLabel;
 import org.jetbrains.annotations.NotNull;
 import org.pepsoft.util.IconUtils;
 import org.pepsoft.worldpainter.layers.CustomLayer;
@@ -41,15 +41,11 @@ public class Palette {
         // Row: Show/Solo labels
         GridBagConstraints constraints = new GridBagConstraints();
         constraints.insets = new Insets(1, 1, 1, 1);
-        JideLabel label = new JideLabel("Show");
-        label.setOrientation(SwingConstants.VERTICAL);
-        label.setClockwise(false);
+        VerticalLabel label = new VerticalLabel("Show");
         label.setMinimumSize(label.getPreferredSize());
         constraints.anchor = GridBagConstraints.SOUTH;
         panel.add(label, constraints);
-        label = new JideLabel("Solo");
-        label.setOrientation(SwingConstants.VERTICAL);
-        label.setClockwise(false);
+        label = new VerticalLabel("Solo");
         label.setMinimumSize(label.getPreferredSize());
         panel.add(label, constraints);
         constraints.gridwidth = GridBagConstraints.REMAINDER;
@@ -76,8 +72,7 @@ public class Palette {
         // Row: components provided to constructor
         LayoutUtils.addRowOfComponents(panel, constraints, buttonComponents);
 
-        dockableFrame = new DockableFrameBuilder(panel, name, DockContext.DOCK_SIDE_WEST, 3).withIcon(ICON_LAYERS).scrollable().build();
-        dockableFrame.setKey("customLayerPalette." + name);
+        dockableFrame = new DockableFrameBuilder(panel, name, DockingRegion.WEST, 3).withId("customLayerPalette." + name).withIcon(ICON_LAYERS).scrollable().build();
     }
 
     public String getName() {
@@ -89,9 +84,7 @@ public class Palette {
         for (CustomLayer layer: layers) {
             layer.setPalette(name);
         }
-        dockableFrame.setTitle(name);
-        dockableFrame.setTabTitle(name);
-        dockableFrame.setKey("customLayerPalette." + name);
+        dockableFrame.rename("customLayerPalette." + name, name);
     }
 
     public List<CustomLayer> getLayers() {

@@ -124,8 +124,6 @@ public class CustomItemsTreeModel implements TreeModel {
         } else if (parent == BIOMES) {
             return customBiomes.size();
         } else {
-            // JIDE's CheckBoxTree insists on calling us with nodes that didn't
-            // come from us
             return 0;
         }
     }
