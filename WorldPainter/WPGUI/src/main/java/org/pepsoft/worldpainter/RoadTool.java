@@ -2,8 +2,11 @@ package org.pepsoft.worldpainter;
 
 import org.pepsoft.worldpainter.Road.Node;
 import org.pepsoft.worldpainter.operations.AbstractOperation;
+import org.pepsoft.worldpainter.themes.TerrainListCellRenderer;
 
 import javax.swing.*;
+import javax.swing.event.PopupMenuEvent;
+import javax.swing.event.PopupMenuListener;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
@@ -11,6 +14,7 @@ import java.awt.geom.Ellipse2D;
 import java.awt.geom.Area;
 import java.util.UUID;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.pepsoft.worldpainter.Road.ROADS;
@@ -19,6 +23,7 @@ import static org.pepsoft.worldpainter.Road.ROADS;
 final class RoadTool extends AbstractOperation {
     RoadTool(WorldPainter view) {
         super("Roads", "Click to add points, drag to move, right-click to remove", "roads");
+        this.view = view;
         setView(view);
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         JComboBox<String> presets = new JComboBox<>(new String[] {
@@ -47,6 +52,10 @@ final class RoadTool extends AbstractOperation {
         });
         actions.add(remove);
         panel.add(actions);
+        radiusButton.setEnabled(false);
+        radiusButton.addActionListener(e -> resizeRoundabout());
+        radiusButton.setToolTipText("Change radius while keeping connected approaches");
+        panel.add(radiusButton);
         panel.add(setting("Place", mode));
         panel.add(setting("Size", detailSize));
         detailSize.setToolTipText("Marking width, number of parking spaces, entrance width or roundabout radius");
@@ -65,7 +74,11 @@ final class RoadTool extends AbstractOperation {
         });
         panel.add(reset);
         panel.add(setting("Width", width));
+        panel.add(setting("Lanes", lanes));
         panel.add(setting("Surface", surface));
+        panel.add(setting("Marking", markingTerrain));
+        configurePicker(surface, Terrain.COBBLESTONE);
+        configurePicker(markingTerrain, Road.MARKING_TERRAIN);
         panel.add(setting("Edge", edge));
         panel.add(setting("Edge width", edgeWidth));
         panel.add(curved);
@@ -80,18 +93,52 @@ final class RoadTool extends AbstractOperation {
         gradeActions.add(profile);
         profile.addActionListener(e -> showProfile());
         panel.add(gradeActions);
-        markings.setToolTipText("Add a dashed centre line");
+        markings.setToolTipText("Draw dashed separators between lanes");
+        lanes.setToolTipText("One to eight lanes, with at least two blocks per lane on wider roads");
+        markingTerrain.setToolTipText("Material for lane dividers, crossings, arrows and parking markings");
         smooth.setToolTipText("Smooth the roadbed along the route when exporting");
-        panel.add(new JLabel("<html>Click to add points.<br>Drag to move.<br>Right-click to remove.<br>Shift-click to add nearby.<br>Ctrl-click another road to connect.</html>"));
+        panel.add(new JLabel("<html>Click to add points.<br>Drag to move.<br>Right-click to remove.<br>Shift-click to add nearby.<br>Ctrl-click another road to connect.<br>Ctrl+Shift-click to insert a point.<br>Shift-drag a roundabout to move it.</html>"));
         curved.setToolTipText("Smooth bends through three or more points");
         width.addChangeListener(e -> updateStyle());
         surface.addActionListener(e -> updateStyle());
+        markingTerrain.addActionListener(e -> updateStyle());
+        lanes.addChangeListener(e -> updateStyle());
         edge.addActionListener(e -> updateStyle());
         edgeWidth.addChangeListener(e -> updateStyle());
         curved.addActionListener(e -> updateStyle());
         markings.addActionListener(e -> updateStyle());
         smooth.addActionListener(e -> updateStyle());
         view.addPropertyChangeListener("dimension", e -> select(-1));
+    }
+
+    private void configurePicker(JComboBox<Terrain> picker, Terrain initial) {
+        picker.setPrototypeDisplayValue(Terrain.COBBLESTONE);
+        refreshPicker(picker, initial);
+        picker.addPopupMenuListener(new PopupMenuListener() {
+            @Override public void popupMenuWillBecomeVisible(PopupMenuEvent e) {
+                refreshPicker(picker, (Terrain) picker.getSelectedItem());
+            }
+
+            @Override public void popupMenuWillBecomeInvisible(PopupMenuEvent e) {}
+
+            @Override public void popupMenuCanceled(PopupMenuEvent e) {}
+        });
+    }
+
+    private void refreshPicker(JComboBox<Terrain> picker, Terrain selection) {
+        Terrain[] available = Terrain.getConfiguredValues();
+        if (selection != null && !Arrays.asList(available).contains(selection)) {
+            available = Arrays.copyOf(available, available.length + 1);
+            available[available.length - 1] = selection;
+        }
+        boolean wasUpdating = updating;
+        updating = true;
+        try {
+            picker.setModel(new DefaultComboBoxModel<>(available));
+            picker.setSelectedItem(selection);
+        } finally {
+            updating = wasUpdating;
+        }
     }
 
     private static JPanel setting(String label, JComponent control) {
@@ -127,6 +174,8 @@ final class RoadTool extends AbstractOperation {
                 }
                 default -> throw new IllegalArgumentException("Unknown road preset");
             }
+            lanes.setValue(preset == 2 ? 2 : 1);
+            markingTerrain.setSelectedItem(Road.MARKING_TERRAIN);
             edgeWidth.setValue(1);
             smooth.setSelected(true);
         } finally {
@@ -138,6 +187,9 @@ final class RoadTool extends AbstractOperation {
     @Override public JPanel getOptionsPanel() { return panel; }
 
     @Override protected void activate() {
+        TerrainListCellRenderer renderer = new TerrainListCellRenderer(view.getColourScheme());
+        surface.setRenderer(renderer);
+        markingTerrain.setRenderer(renderer);
         getView().addMouseListener(mouse);
         getView().addMouseMotionListener(mouse);
         select(-1);
@@ -151,6 +203,7 @@ final class RoadTool extends AbstractOperation {
 
     @Override public void interrupt() {
         dragging = -1;
+        ringDragStart = null;
         preview = null;
         getView().repaint();
     }
@@ -179,6 +232,7 @@ final class RoadTool extends AbstractOperation {
         elevation.setEnabled(point >= 0);
         profile.setEnabled(selected >= 0);
         remove.setEnabled(selected >= 0);
+        radiusButton.setEnabled(selected >= 0 && roads.get(selected).loop());
         segmentOnly.setEnabled(hasSegment());
         if (!hasSegment()) {
             segmentOnly.setSelected(false);
@@ -189,7 +243,9 @@ final class RoadTool extends AbstractOperation {
             updating = true;
             try {
                 width.setValue(style.width());
-                surface.setSelectedItem(style.surface());
+                lanes.setValue(style.lanes());
+                refreshPicker(surface, style.surface());
+                refreshPicker(markingTerrain, style.markingTerrain());
                 curved.setSelected(road.curved());
                 edge.setSelectedItem(style.edge() != null ? style.edge() : NO_EDGE);
                 markings.setSelected(style.markings());
@@ -204,17 +260,32 @@ final class RoadTool extends AbstractOperation {
 
     private Road.Style chosenStyle() {
         return new Road.Style((Integer) width.getValue(), (Terrain) surface.getSelectedItem(),
-                edge.getSelectedItem() instanceof Terrain terrain ? terrain : null, markings.isSelected(), (Integer) edgeWidth.getValue());
+                edge.getSelectedItem() instanceof Terrain terrain ? terrain : null, markings.isSelected(), (Integer) edgeWidth.getValue(),
+                (Integer) lanes.getValue(), (Terrain) markingTerrain.getSelectedItem());
     }
 
     private Road styled(List<Node> points, Road.Style style) {
         return new Road(points, style.width(), style.surface(), curved.isSelected(), style.edge(),
                 style.markings(), smooth.isSelected(), slopes.isSelected(), style.edgeWidth(),
-                selected >= 0 && roads().get(selected).loop());
+                selected >= 0 && roads().get(selected).loop(), style.lanes(), style.markingTerrain());
     }
 
     private void updateStyle() {
-        if (updating || selected < 0 || selected >= roads().size()) {
+        if (updating) {
+            return;
+        }
+        int count = (Integer) lanes.getValue();
+        int edges = edge.getSelectedItem() instanceof Terrain ? 2 * (Integer) edgeWidth.getValue() : 0;
+        int minimumWidth = 2 * count + edges;
+        if (count > 1 && (Integer) width.getValue() < minimumWidth) {
+            updating = true;
+            try {
+                width.setValue(minimumWidth);
+            } finally {
+                updating = false;
+            }
+        }
+        if (selected < 0 || selected >= roads().size()) {
             return;
         }
         Road road = roads().get(selected);
@@ -284,29 +355,40 @@ final class RoadTool extends AbstractOperation {
     }
 
     private void changeLinked(Road road, Node replacement, int nodeIndex) {
-        commit(linkedRoads(road, replacement, nodeIndex), selected, nodeIndex);
+        List<Node> points = new ArrayList<>(road.nodes());
+        points.set(nodeIndex, replacement);
+        commit(Road.replaceLinked(roads(), selected, road.withNodes(points)), selected, nodeIndex);
     }
 
-    private List<Road> linkedRoads(Road road, Node replacement, int nodeIndex) {
-        List<Road> edited = new ArrayList<>(roads());
-        edited.set(selected, road);
-        UUID link = replacement.junction();
-        for (int i = 0; i < edited.size(); i++) {
-            Road other = edited.get(i);
-            List<Node> points = new ArrayList<>(other.nodes());
-            for (int j = 0; j < points.size(); j++) {
-                Node old = points.get(j);
-                if (i == selected && j == nodeIndex) {
-                    points.set(j, replacement);
-                } else if (link != null && link.equals(old.junction())) {
-                    points.set(j, new Node(replacement.x(), replacement.y(), replacement.elevation(), link, old.style(), old.details()));
-                }
-            }
-            if (!points.equals(other.nodes())) {
-                edited.set(i, other.withNodes(points));
+    private void resizeRoundabout() {
+        if (selected < 0 || !roads().get(selected).loop()) {
+            return;
+        }
+        Road road = roads().get(selected);
+        int current = Math.max(4, (int) Math.round(road.radius()));
+        JSpinner radius = new JSpinner(new SpinnerNumberModel(current, 4, Math.max(current, 96), 1));
+        if (JOptionPane.showConfirmDialog(panel, radius, "Roundabout radius (blocks)",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            int value = (Integer) radius.getValue();
+            if (value != current) {
+                commit(Road.replaceLinked(roads(), selected, road.resizeRoundabout(value)), selected, point);
             }
         }
-        return edited;
+    }
+
+    private void insertPoint(Node clicked) {
+        Snap snap = snap(clicked, -1, true);
+        if (snap == null) {
+            Toolkit.getDefaultToolkit().beep();
+            return;
+        }
+        List<Road> edited = new ArrayList<>(roads());
+        Road road = edited.get(snap.road);
+        Road inserted = road.insertPoint(snap.segment, snap.projection.fraction());
+        if (inserted != road) {
+            edited.set(snap.road, inserted);
+            commit(edited, snap.road, snap.segment + 1);
+        }
     }
 
     private void showProfile() {
@@ -330,30 +412,14 @@ final class RoadTool extends AbstractOperation {
             return;
         }
         Road other = edited.get(snap.road);
-        List<Node> target = new ArrayList<>(other.nodes());
+        Road split = other.insertPoint(snap.segment, snap.projection.fraction());
+        List<Node> target = new ArrayList<>(split.nodes());
         int index = snap.segment;
         int x = (int) Math.floor(snap.frame.x()), y = (int) Math.floor(snap.frame.y());
-        Node a = target.get(index), b = other.nodeAt(index + 1);
-        Node node;
-        if (a.x() == x && a.y() == y) {
-            node = a;
-        } else if (b.x() == x && b.y() == y) {
-            node = b;
+        if (split != other || target.get(index).x() != x || target.get(index).y() != y) {
             index = (index + 1) % target.size();
-        } else {
-            double split = snap.projection.fraction();
-            List<RoadDetail> before = new ArrayList<>(), after = new ArrayList<>();
-            for (RoadDetail detail : a.details()) {
-                if (detail.fraction() < split) {
-                    before.add(detail.at(detail.fraction() / split));
-                } else {
-                    after.add(detail.at((detail.fraction() - split) / (1 - split)));
-                }
-            }
-            target.set(index, a.withDetails(before));
-            node = new Node(x, y, null, null, a.style(), after);
-            target.add(++index, node);
         }
+        Node node = target.get(index);
         UUID link = node.junction() != null ? node.junction() : UUID.randomUUID();
         target.set(index, new Node(x, y, node.elevation(), link, node.style(), node.details()));
         edited.set(snap.road, other.withNodes(target));
@@ -470,6 +536,10 @@ final class RoadTool extends AbstractOperation {
             if (getDimension() == null || (!left && !SwingUtilities.isRightMouseButton(e))) {
                 return;
             }
+            if (left && e.isControlDown() && e.isShiftDown() && mode.getSelectedItem() == EDIT_ROAD) {
+                insertPoint(position(e));
+                return;
+            }
             if (left && (e.isControlDown() || e.isAltDown())) {
                 connect(e);
                 return;
@@ -486,6 +556,16 @@ final class RoadTool extends AbstractOperation {
                 return;
             }
             List<Road> roads = roads();
+            if (left && e.isShiftDown()) {
+                Node clicked = position(e);
+                Snap ring = snap(clicked, -1, true);
+                if (ring != null && roads.get(ring.road).loop()) {
+                    select(ring.road, ring.segment);
+                    dragging = ring.segment;
+                    ringDragStart = clicked;
+                    return;
+                }
+            }
             if (!e.isShiftDown()) {
                 double best = 49;
                 int roadIndex = -1, nodeIndex = -1;
@@ -530,10 +610,15 @@ final class RoadTool extends AbstractOperation {
 
         @Override public void mouseDragged(MouseEvent e) {
             if (dragging >= 0) {
-                List<Node> points = new ArrayList<>(roads().get(selected).nodes());
+                Road road = roads().get(selected);
                 Node at = position(e);
-                points.set(dragging, points.get(dragging).at(at.x(), at.y()));
-                preview = roads().get(selected).withNodes(points);
+                if (ringDragStart != null) {
+                    preview = road.translate(at.x() - ringDragStart.x(), at.y() - ringDragStart.y());
+                } else {
+                    List<Node> points = new ArrayList<>(road.nodes());
+                    points.set(dragging, points.get(dragging).at(at.x(), at.y()));
+                    preview = road.withNodes(points);
+                }
                 getView().repaint();
             }
         }
@@ -541,7 +626,7 @@ final class RoadTool extends AbstractOperation {
         @Override public void mouseReleased(MouseEvent e) {
             if (dragging >= 0 && SwingUtilities.isLeftMouseButton(e)) {
                 if (preview != null) {
-                    changeLinked(preview, preview.nodes().get(dragging), dragging);
+                    commit(Road.replaceLinked(roads(), selected, preview), selected, dragging);
                 } else {
                     interrupt();
                 }
@@ -558,7 +643,7 @@ final class RoadTool extends AbstractOperation {
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             List<Road> drawn = preview != null
-                    ? linkedRoads(preview, preview.nodes().get(dragging), dragging) : roads;
+                    ? Road.replaceLinked(roads, selected, preview) : roads;
             List<List<Road.Section>> sections = drawn.stream().map(Road::sections).toList();
             List<Area> crossings = Road.crossings(sections);
             for (int i = 0; i < sections.size(); i++) {
@@ -577,7 +662,7 @@ final class RoadTool extends AbstractOperation {
                         Area stripes = new Area(section.centre());
                         stripes.intersect(new Area(section.inner()));
                         stripes.subtract(crossing);
-                        g.setColor(terrainColour(Road.MARKING_TERRAIN));
+                        g.setColor(terrainColour(section.style().markingTerrain()));
                         g.fill(stripes);
                     }
                 }
@@ -588,7 +673,7 @@ final class RoadTool extends AbstractOperation {
                         g.setColor(terrainColour(detail.surface()));
                         g.fill(detail.pavement());
                     }
-                    g.setColor(terrainColour(Road.MARKING_TERRAIN));
+                    g.setColor(terrainColour(detail.markingTerrain()));
                     g.fill(detail.markings());
                 }
             }
@@ -613,7 +698,7 @@ final class RoadTool extends AbstractOperation {
         }
     }
 
-    private static Color terrainColour(Terrain terrain) {
+    private Color terrainColour(Terrain terrain) {
         return switch (terrain) {
             case GRAVEL -> new Color(0x9a908d);
             case GRASS_PATH -> new Color(0xb3945c);
@@ -621,9 +706,14 @@ final class RoadTool extends AbstractOperation {
             case ANDESITE -> new Color(0x8c8e8d);
             case DIORITE -> new Color(0xe4e3df);
             case GREY_STAINED_CLAY -> new Color(0x403a37);
-            default -> new Color(0x686b70);
+            case COBBLESTONE -> new Color(0x686b70);
+            default -> terrain.isConfigured() && getDimension() != null
+                    ? new Color(terrain.getColour(0, 0, 0, 64, 64, getDimension().getWorld().getPlatform(), view.getColourScheme()))
+                    : new Color(0x686b70);
         };
     }
+
+    private final WorldPainter view;
 
     private static final String NO_EDGE = "None";
 
@@ -638,14 +728,14 @@ final class RoadTool extends AbstractOperation {
 
     private final JPanel panel = new JPanel();
     private final JSpinner width = new JSpinner(new SpinnerNumberModel(5, 1, 64, 1));
-    private final JComboBox<Terrain> surface = new JComboBox<>(new Terrain[] {
-            Terrain.COBBLESTONE, Terrain.GRAVEL, Terrain.GRASS_PATH, Terrain.SANDSTONE, Terrain.ANDESITE, Terrain.GREY_STAINED_CLAY
-    });
+    private final JSpinner lanes = new JSpinner(new SpinnerNumberModel(1, 1, 8, 1));
+    private final JComboBox<Terrain> surface = new JComboBox<>();
+    private final JComboBox<Terrain> markingTerrain = new JComboBox<>();
     private final JSpinner edgeWidth = new JSpinner(new SpinnerNumberModel(1, 1, 8, 1));
     private final JComboBox<Object> edge = new JComboBox<>(new Object[] {
             NO_EDGE, Terrain.ANDESITE, Terrain.DIORITE, Terrain.GRAVEL, Terrain.COBBLESTONE, Terrain.SANDSTONE
     });
-    private final JCheckBox markings = new JCheckBox("Dashed centre line");
+    private final JCheckBox markings = new JCheckBox("Dashed lane separators");
     private final JCheckBox smooth = new JCheckBox("Smooth roadbed");
     private final JCheckBox curved = new JCheckBox("Curved");
     private final JButton remove = new JButton("Delete");
@@ -654,6 +744,8 @@ final class RoadTool extends AbstractOperation {
     private final JButton elevation = new JButton("Point Y…");
     private final JButton profile = new JButton("Profile…");
     private int selected = -1, dragging = -1, point = -1;
+    private final JButton radiusButton = new JButton("Roundabout radius…");
+    private Node ringDragStart;
     private Road preview;
     private boolean updating;
 }

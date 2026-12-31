@@ -39,8 +39,7 @@ public record RoadDetail(Kind kind, double fraction, int side, int size) impleme
 
     public Geometry geometry(Alignment alignment, Road.Style style) {
         Frame frame = alignment.frame(fraction);
-        int edge = style.edge() != null ? Math.min(style.edgeWidth(), (style.width() - 1) / 2) : 0;
-        double outer = style.width() / 2.0, inner = outer - edge;
+        double outer = style.width() / 2.0, inner = style.pavedWidth() / 2.0;
         int direction = kind == Kind.ARROW ? side : 1;
         AffineTransform transform = new AffineTransform(direction * frame.dx, direction * frame.dy,
                 -side * frame.dy, side * frame.dx, frame.x, frame.y);
@@ -79,17 +78,17 @@ public record RoadDetail(Kind kind, double fraction, int side, int size) impleme
         }
         Shape pavedShape = paving == null ? null : transform.createTransformedShape(paving);
         return new Geometry(new Point2D.Double(frame.x, frame.y), pavedShape,
-                transform.createTransformedShape(markings), style.surface());
+                transform.createTransformedShape(markings), style.surface(), style.markingTerrain());
     }
 
-    public record Geometry(Point2D.Double anchor, Shape pavement, Shape markings, Terrain surface) {
+    public record Geometry(Point2D.Double anchor, Shape pavement, Shape markings, Terrain surface, Terrain markingTerrain) {
         Geometry clipMarkings(Area carriageway) {
             if (pavement != null) {
                 return this;
             }
             Area clipped = new Area(markings);
             clipped.intersect(carriageway);
-            return new Geometry(anchor, null, clipped, surface);
+            return new Geometry(anchor, null, clipped, surface, markingTerrain);
         }
     }
 

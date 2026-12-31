@@ -136,6 +136,52 @@ public class RoadTest {
     }
 
     @Test
+    public void insertsPointWithoutRelocatingMarkingsOnStraightRoad() {
+        List<RoadDetail> details = List.of(
+                new RoadDetail(RoadDetail.Kind.STOP, 0.25, 1, 4),
+                new RoadDetail(RoadDetail.Kind.CROSSWALK, 0.75, 1, 6));
+        Road.Style override = new Road.Style(11, Terrain.ANDESITE, null, true, 1, 3, Terrain.WHITE_STAINED_CLAY);
+        Road street = line.withNodes(List.of(new Node(0, 40, null, null, override, details), new Node(32, 40)));
+        Road inserted = street.insertPoint(0, 0.5);
+
+        assertEquals(3, inserted.nodes().size());
+        assertEquals(override, inserted.styleAt(1));
+        assertEquals(street.detailGeometry().stream().map(RoadDetail.Geometry::anchor).toList(),
+                inserted.detailGeometry().stream().map(RoadDetail.Geometry::anchor).toList());
+        assertSame(street, street.insertPoint(0, 0));
+    }
+
+    @Test
+    public void movesAndResizesRoundaboutWithAttachedApproach() {
+        java.util.UUID link = java.util.UUID.randomUUID();
+        Road ring = Road.roundabout(40, 40, 12, line.defaultStyle(), false, false);
+        List<Node> nodes = new java.util.ArrayList<>(ring.nodes());
+        nodes.set(0, new Node(52, 40, 76, link, null));
+        ring = ring.withNodes(nodes);
+        Road approach = line.withNodes(List.of(new Node(70, 40), nodes.get(0)));
+        List<Road> roads = Road.replaceLinked(List.of(ring, approach), 0, ring.translate(5, 6));
+        assertEquals(new Node(57, 46, 76, link, null), roads.get(1).nodes().get(1));
+        roads = Road.replaceLinked(roads, 0, roads.get(0).resizeRoundabout(18));
+        assertEquals(63, roads.get(0).nodes().get(0).x());
+        assertEquals(roads.get(0).nodes().get(0), roads.get(1).nodes().get(1));
+        assertEquals(new Node(70, 40), roads.get(1).nodes().get(0));
+    }
+
+    @Test
+    public void exportsLaneSeparatorsAndDetailsWithSelectedMaterial() {
+        dimension.addTile(new Tile(0, 0, -64, 320));
+        RoadDetail detail = new RoadDetail(RoadDetail.Kind.STOP, 0.5, 1, 5);
+        Road street = new Road(List.of(new Node(8, 24).withDetails(List.of(detail)), new Node(72, 24)),
+                15, Terrain.ANDESITE, false, null, true, false, false, 1, false, 3, Terrain.WHITE_STAINED_CLAY);
+        dimension.setAttribute(ROADS, List.of(street), true);
+        Road.applyForExport(dimension, null);
+        assertSame(Terrain.WHITE_STAINED_CLAY, dimension.getTerrainAt(9, 21));
+        assertSame(Terrain.WHITE_STAINED_CLAY, dimension.getTerrainAt(9, 26));
+        assertSame(Terrain.ANDESITE, dimension.getTerrainAt(9, 24));
+        assertSame(Terrain.WHITE_STAINED_CLAY, dimension.getTerrainAt(40, 25));
+    }
+
+    @Test
     public void editUndoRedoAndSave() throws Exception {
         UndoManager history = new UndoManager();
         dimension.registerUndoManager(history);

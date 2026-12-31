@@ -8,22 +8,29 @@ import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.Shape;
 import java.awt.geom.Path2D;
+import java.awt.geom.Point2D;
 import java.awt.geom.Area;
 import java.util.UUID;
 import java.util.ArrayList;
 import java.io.Serializable;
 import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.IntSummaryStatistics;
 import java.util.Set;
 
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE;
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE_BITS;
 
 /** Editable centreline in block coordinates. Replacing a road is one undoable edit. */
-public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop) implements Serializable, Immutable {
+public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain) implements Serializable, Immutable {
     public Road {
         nodes = List.copyOf(nodes);
         edgeWidth = edgeWidth == 0 ? 1 : edgeWidth;
-        if (nodes.size() < (loop ? 3 : 1) || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8) {
+        lanes = lanes == 0 ? (markings ? 2 : 1) : lanes;
+        markingTerrain = markingTerrain == null ? MARKING_TERRAIN : markingTerrain;
+        if (nodes.size() < (loop ? 3 : 1) || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8 || lanes < 1 || lanes > 8) {
             throw new IllegalArgumentException("Invalid road");
         }
     }
@@ -41,13 +48,18 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, false);
     }
 
+    public Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings,
+                boolean smooth, boolean slopes, int edgeWidth, boolean loop) {
+        this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, 0, null);
+    }
+
     public static Road roundabout(int x, int y, int radius, Style style, boolean smooth, boolean slopes) {
         List<Node> points = new ArrayList<>();
         for (int i = 0; i < 16; i++) {
             double angle = i * Math.PI / 8;
             points.add(new Node(x + (int) Math.round(radius * Math.cos(angle)), y + (int) Math.round(radius * Math.sin(angle))));
         }
-        return new Road(points, style.width, style.surface, true, style.edge, false, smooth, slopes, style.edgeWidth, true);
+        return new Road(points, style.width, style.surface, true, style.edge, false, smooth, slopes, style.edgeWidth, true, style.lanes, style.markingTerrain);
     }
 
     public int segmentCount() {
@@ -81,20 +93,148 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         }
     }
 
-    public record Style(int width, Terrain surface, Terrain edge, boolean markings, int edgeWidth) implements Serializable {
+    public record Style(int width, Terrain surface, Terrain edge, boolean markings, int edgeWidth, int lanes, Terrain markingTerrain) implements Serializable {
         public Style {
-            if (width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8) {
+            lanes = lanes == 0 ? (markings ? 2 : 1) : lanes;
+            markingTerrain = markingTerrain == null ? MARKING_TERRAIN : markingTerrain;
+            if (width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8 || lanes < 1 || lanes > 8) {
                 throw new IllegalArgumentException("Invalid road style");
             }
+        }
+
+        public Style(int width, Terrain surface, Terrain edge, boolean markings, int edgeWidth) {
+            this(width, surface, edge, markings, edgeWidth, 0, null);
+        }
+
+        public int pavedWidth() {
+            return width - 2 * (edge == null ? 0 : Math.min(edgeWidth, (width - 1) / 2));
         }
     }
 
     public Style defaultStyle() {
-        return new Style(width, surface, edge, markings, edgeWidth);
+        return new Style(width, surface, edge, markings, edgeWidth, lanes, markingTerrain);
     }
 
     public Road withNodes(List<Node> points) {
-        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop);
+        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain);
+    }
+
+    /**
+     * Inserts a block-aligned point and projects existing details onto the replacement sections
+     * so a click does not redistribute markings by segment length.
+     */
+    public Road insertPoint(int segment, double fraction) {
+        RoadDetail.Alignment old = new RoadDetail.Alignment(path(segment, segment + 1));
+        RoadDetail.Frame frame = old.frame(fraction);
+        int x = (int) Math.floor(frame.x()), y = (int) Math.floor(frame.y());
+        Node start = nodeAt(segment), end = nodeAt(segment + 1);
+        if ((x == start.x && y == start.y) || (x == end.x && y == end.y)) {
+            return this;
+        }
+        List<Node> points = new ArrayList<>(nodes);
+        points.set(segment, start.withDetails(List.of()));
+        points.add(segment + 1, new Node(x, y, null, null, start.style));
+        Road split = withNodes(points);
+        RoadDetail.Alignment before = new RoadDetail.Alignment(split.path(segment, segment + 1));
+        RoadDetail.Alignment after = new RoadDetail.Alignment(split.path(segment + 1, segment + 2));
+        List<RoadDetail> earlier = new ArrayList<>(), later = new ArrayList<>();
+        for (RoadDetail detail : start.details) {
+            RoadDetail.Frame location = old.frame(detail.fraction());
+            if (detail.fraction() < fraction) {
+                earlier.add(detail.at(before.project(location.x(), location.y()).fraction()));
+            } else {
+                later.add(detail.at(after.project(location.x(), location.y()).fraction()));
+            }
+        }
+        points.set(segment, start.withDetails(earlier));
+        points.set(segment + 1, points.get(segment + 1).withDetails(later));
+
+        // Inserting into a Catmull–Rom spline also changes its two neighbouring cubics.
+        if (curved) {
+            reprojectDetails(points, split, segment - 1, segment - 1);
+            reprojectDetails(points, split, segment + 1, segment + 2);
+        }
+        return withNodes(points);
+    }
+
+    private void reprojectDetails(List<Node> points, Road split, int previousSegment, int newSegment) {
+        if (loop) {
+            previousSegment = Math.floorMod(previousSegment, segmentCount());
+            newSegment = Math.floorMod(newSegment, split.segmentCount());
+        } else if (previousSegment < 0 || previousSegment >= segmentCount()) {
+            return;
+        }
+        Node old = nodes.get(previousSegment);
+        if (old.details.isEmpty()) {
+            return;
+        }
+        RoadDetail.Alignment previous = new RoadDetail.Alignment(path(previousSegment, previousSegment + 1));
+        RoadDetail.Alignment updated = new RoadDetail.Alignment(split.path(newSegment, newSegment + 1));
+        List<RoadDetail> projected = old.details.stream().map(detail -> {
+            RoadDetail.Frame location = previous.frame(detail.fraction());
+            return detail.at(updated.project(location.x(), location.y()).fraction());
+        }).toList();
+        points.set(newSegment, points.get(newSegment).withDetails(projected));
+    }
+
+    public Road translate(int dx, int dy) {
+        return withNodes(nodes.stream().map(node -> node.at(node.x + dx, node.y + dy)).toList());
+    }
+
+    public double radius() {
+        Point2D.Double centre = ringCentre();
+        return nodes.stream().mapToDouble(node -> centre.distance(node.x, node.y)).max().orElseThrow();
+    }
+
+    public Road resizeRoundabout(int radius) {
+        if (!loop) {
+            throw new IllegalStateException("Expected a roundabout");
+        }
+        Point2D.Double centre = ringCentre();
+        int maxWidth = Math.max(width, nodes.stream().map(Node::style).filter(Objects::nonNull)
+                .mapToInt(Style::width).max().orElse(0));
+        double current = radius();
+        if (current == 0) {
+            return this;
+        }
+        double scale = Math.max(radius, (maxWidth + 1) / 2 + 3) / current;
+        return withNodes(nodes.stream().map(node -> node.at(
+                (int) Math.round(centre.x + (node.x - centre.x) * scale),
+                (int) Math.round(centre.y + (node.y - centre.y) * scale))).toList());
+    }
+
+    private Point2D.Double ringCentre() {
+        IntSummaryStatistics x = nodes.stream().mapToInt(Node::x).summaryStatistics();
+        IntSummaryStatistics y = nodes.stream().mapToInt(Node::y).summaryStatistics();
+        return new Point2D.Double((x.getMin() + (double) x.getMax()) / 2, (y.getMin() + (double) y.getMax()) / 2);
+    }
+
+    /** Replaces a road and updates every shared junction in the same edit. */
+    public static List<Road> replaceLinked(List<Road> roads, int index, Road replacement) {
+        Map<UUID, Node> junctions = new HashMap<>();
+        Road original = roads.get(index);
+        for (int i = 0; i < replacement.nodes.size(); i++) {
+            Node node = replacement.nodes.get(i);
+            if (node.junction != null && !node.equals(original.nodes.get(i))) {
+                junctions.put(node.junction, node);
+            }
+        }
+        List<Road> edited = new ArrayList<>(roads);
+        edited.set(index, replacement);
+        if (!junctions.isEmpty()) {
+            for (int i = 0; i < edited.size(); i++) {
+                Road other = edited.get(i);
+                List<Node> points = other.nodes.stream().map(node -> {
+                    Node junction = junctions.get(node.junction);
+                    return junction != null ? new Node(junction.x, junction.y, junction.elevation,
+                            node.junction, node.style, node.details) : node;
+                }).toList();
+                if (!points.equals(other.nodes)) {
+                    edited.set(i, other.withNodes(points));
+                }
+            }
+        }
+        return edited;
     }
 
     public Path2D.Double path() {
@@ -138,10 +278,8 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
             }
             Path2D path = path(first, last);
             Shape outer = outline(path, style.width);
-            int side = Math.min(style.edgeWidth, (style.width - 1) / 2);
-            Shape inner = style.edge != null && side > 0 ? outline(path, style.width - 2 * side) : outer;
-            Shape centre = style.markings ? new BasicStroke(1, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
-                    10, new float[] {3, 5}, 0).createStrokedShape(path) : null;
+            Shape inner = style.pavedWidth() < style.width ? outline(path, style.pavedWidth()) : outer;
+            Shape centre = style.markings && style.lanes > 1 ? laneMarkings(path, style) : null;
             sections.add(new Section(path, style, outer, inner, centre));
             first = last;
         }
@@ -175,6 +313,26 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
 
     private static Shape outline(Path2D path, float width) {
         return new BasicStroke(width, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND).createStrokedShape(path);
+    }
+
+    private static Shape laneMarkings(Path2D path, Style style) {
+        Area stripes = new Area();
+        double spacing = (double) style.pavedWidth() / style.lanes;
+        for (int i = style.lanes % 2; i < style.lanes; i += 2) {
+            // The difference between two symmetric strokes gives the two matching dividers.
+            float diameter = (float) (i * spacing);
+            Area pair = new Area(dashed(path, diameter + 1));
+            if (diameter > 1) {
+                pair.subtract(new Area(dashed(path, diameter - 1)));
+            }
+            stripes.add(pair);
+        }
+        return stripes;
+    }
+
+    private static Shape dashed(Path2D path, float width) {
+        return new BasicStroke(width, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
+                10, new float[] {3, 5}, 0).createStrokedShape(path);
     }
 
     public record Section(Path2D path, Style style, Shape outer, Shape inner, Shape centre) {}
@@ -268,7 +426,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                         boolean marked = markings.contains(px, py);
                         boolean paved = pavement != null && pavement.contains(px, py);
                         if (marked || paved) {
-                            tile.setTerrain(x - x0, y - y0, marked ? MARKING_TERRAIN : detail.surface());
+                            tile.setTerrain(x - x0, y - y0, marked ? configured(detail.markingTerrain(), MARKING_TERRAIN) : configured(detail.surface(), Terrain.STONE));
                             if (paved && elevation != -Float.MAX_VALUE) {
                                 tile.setHeight(x - x0, y - y0, elevation);
                             }
@@ -312,12 +470,12 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                         }
                         int localX = x - x0, localY = y - y0;
                         if (!slopes) {
-                            Terrain terrain = section.style.surface;
+                            Terrain terrain = configured(section.style.surface, Terrain.STONE);
                             if (!crossing.contains(px, py)) {
                                 if (!section.inner.contains(px, py)) {
-                                    terrain = section.style.edge;
+                                    terrain = configured(section.style.edge, terrain);
                                 } else if (section.centre != null && section.centre.contains(px, py)) {
-                                    terrain = MARKING_TERRAIN;
+                                    terrain = configured(section.style.markingTerrain, MARKING_TERRAIN);
                                 }
                             }
                             tile.setTerrain(localX, localY, terrain);
@@ -337,6 +495,10 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                 tile.releaseEvents();
             }
         }
+    }
+
+    private static Terrain configured(Terrain terrain, Terrain fallback) {
+        return terrain.isConfigured() ? terrain : fallback;
     }
 
     private static final int SLOPE_WIDTH = 4;
