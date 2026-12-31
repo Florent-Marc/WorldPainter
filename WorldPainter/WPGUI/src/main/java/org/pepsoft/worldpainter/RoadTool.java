@@ -53,6 +53,12 @@ final class RoadTool extends AbstractOperation {
         });
         actions.add(remove);
         panel.add(actions);
+        JButton automatic = new JButton("Auto route…");
+        automatic.addActionListener(e -> configureAutomaticRoute());
+        automatic.setToolTipText("Find a route between two points using the terrain");
+        panel.add(automatic);
+        routeStatus.setVisible(false);
+        panel.add(routeStatus);
         motorwayButton.addActionListener(e -> configureMotorway());
         motorwayButton.setToolTipText("Build two carriageways along a single line");
         panel.add(motorwayButton);
@@ -67,7 +73,11 @@ final class RoadTool extends AbstractOperation {
         panel.add(setting("Place", mode));
         panel.add(setting("Size", detailSize));
         detailSize.setToolTipText("Marking width, number of parking spaces, entrance width or roundabout radius");
-        mode.addActionListener(e -> resetPlacementSize());
+        mode.addActionListener(e -> {
+            clearAutomaticRoute();
+            resetPlacementSize();
+            routeStatus.setVisible(mode.getSelectedItem() == AUTO_ROUTE);
+        });
         resetPlacementSize();
         panel.add(segmentOnly);
         segmentOnly.setToolTipText("Edit the segment leaving the selected point");
@@ -213,6 +223,7 @@ final class RoadTool extends AbstractOperation {
     }
 
     @Override public void interrupt() {
+        clearAutomaticRoute();
         dragging = -1;
         ringDragStart = null;
         preview = null;
@@ -412,6 +423,106 @@ final class RoadTool extends AbstractOperation {
         }
     }
 
+    private void configureAutomaticRoute() {
+        JSpinner grade = new JSpinner(new SpinnerNumberModel(preferredGrade, 5, 40, 1));
+        JCheckBox bends = new JCheckBox("Avoid long straights", avoidLongStraights);
+        JPanel settings = new JPanel();
+        settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+        settings.add(setting("Preferred maximum grade (%)", grade));
+        settings.add(bends);
+        settings.add(new JLabel("<html>Click the start and finish on the map.<br>The search favours dry, gentle ground.</html>"));
+        if (JOptionPane.showConfirmDialog(panel, settings, "Automatic road route", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            preferredGrade = (Integer) grade.getValue();
+            avoidLongStraights = bends.isSelected();
+            clearAutomaticRoute();
+            mode.setSelectedItem(AUTO_ROUTE);
+        }
+    }
+
+    private void clearAutomaticRoute() {
+        if (routeWorker != null) {
+            routeWorker.cancel(true);
+            routeWorker = null;
+        }
+        routeStart = null;
+        routeFinish = null;
+        routeStatus.setText("Click the start point");
+        view.repaint();
+    }
+
+    private void autoRoutePoint(Node clicked) {
+        if (routeWorker != null) {
+            return;
+        }
+        if (routeStart == null) {
+            routeStart = clicked;
+            routeStatus.setText("Click the finish point");
+            view.repaint();
+            return;
+        }
+        if (routeStart.equals(clicked)) {
+            return;
+        }
+        routeFinish = clicked;
+        routeStatus.setText("Searching…");
+        view.repaint();
+        Dimension dimension = getDimension();
+        long revision = dimension.getChangeNo();
+        Dimension snapshot = dimension.getSnapshot();
+        dimension.armSavePoint();
+
+        Node start = routeStart;
+        Road existing = selected >= 0 ? roads().get(selected) : null;
+        Road.Style style = existing != null ? existing.defaultStyle() : chosenStyle();
+        RoadMotorway.Options motorway = existing != null ? existing.motorway() : draftMotorway;
+        int totalWidth = motorway == null ? style.width() : 2 * style.width() + motorway.medianWidth();
+        RoadPlanner.Options options = new RoadPlanner.Options(preferredGrade, avoidLongStraights, totalWidth);
+        boolean blendSlopes = slopes.isSelected();
+        routeWorker = new SwingWorker<>() {
+            @Override protected RoadPlanner.Result doInBackground() {
+                return RoadPlanner.plan(snapshot, start, clicked, options, this::isCancelled);
+            }
+
+            @Override protected void done() {
+                if (routeWorker != this) {
+                    return;
+                }
+                routeWorker = null;
+                routeFinish = null;
+                view.repaint();
+                if (getDimension() != dimension || dimension.getChangeNo() != revision) {
+                    clearAutomaticRoute();
+                    return;
+                }
+                try {
+                    RoadPlanner.Result result = get();
+                    if (result.points().isEmpty()) {
+                        routeStatus.setText("No dry route found");
+                        Toolkit.getDefaultToolkit().beep();
+                        return;
+                    }
+                    Road road = new Road(result.points(), style.width(), style.surface(), result.curved(), style.edge(),
+                            style.markings(), true, blendSlopes, style.edgeWidth(), false, style.lanes(),
+                            style.markingTerrain(), null, motorway);
+                    List<Road> edited = new ArrayList<>(roads());
+                    edited.add(road);
+                    mode.setSelectedItem(EDIT_ROAD);
+                    commit(edited, edited.size() - 1, road.nodes().size() - 1);
+                } catch (java.util.concurrent.CancellationException ignored) {
+                    clearAutomaticRoute();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    clearAutomaticRoute();
+                } catch (java.util.concurrent.ExecutionException e) {
+                    org.slf4j.LoggerFactory.getLogger(RoadTool.class).error("Automatic route search failed", e.getCause());
+                    routeStatus.setText("Route search failed");
+                }
+            }
+        };
+        routeWorker.execute();
+    }
+
     private void configureMotorway() {
         Road road = selected >= 0 ? roads().get(selected) : null;
         if (road != null && (road.loop() || road.tunnel() != null)) {
@@ -591,7 +702,7 @@ final class RoadTool extends AbstractOperation {
         int initial = choice == ROUNDABOUT ? 12 : choice == RoadDetail.Kind.PARKING ? 4 : 6;
         int maximum = choice == ROUNDABOUT ? 96 : 16;
         detailSize.setModel(new SpinnerNumberModel(initial, choice == ROUNDABOUT ? 4 : 1, maximum, 1));
-        detailSize.setEnabled(choice != EDIT_ROAD && choice != RoadDetail.Kind.ARROW);
+        detailSize.setEnabled(choice != EDIT_ROAD && choice != AUTO_ROUTE && choice != RoadDetail.Kind.ARROW);
     }
 
     private void placeRoundabout(Node centre) {
@@ -662,6 +773,14 @@ final class RoadTool extends AbstractOperation {
         @Override public void mousePressed(MouseEvent e) {
             boolean left = SwingUtilities.isLeftMouseButton(e);
             if (getDimension() == null || (!left && !SwingUtilities.isRightMouseButton(e))) {
+                return;
+            }
+            if (mode.getSelectedItem() == AUTO_ROUTE) {
+                if (left) {
+                    autoRoutePoint(position(e));
+                } else {
+                    clearAutomaticRoute();
+                }
                 return;
             }
             if (left && e.isControlDown() && e.isShiftDown() && mode.getSelectedItem() == EDIT_ROAD) {
@@ -764,7 +883,7 @@ final class RoadTool extends AbstractOperation {
 
     void paint(Graphics2D graphics, float scale) {
         List<Road> roads = roads();
-        if (roads.isEmpty()) {
+        if (roads.isEmpty() && routeStart == null) {
             return;
         }
         Graphics2D g = (Graphics2D) graphics.create();
@@ -843,9 +962,25 @@ final class RoadTool extends AbstractOperation {
                     }
                 }
             }
+            if (routeStart != null) {
+                paintRouteAnchor(g, routeStart, scale, new Color(0x43f2be));
+                if (routeFinish != null) {
+                    paintRouteAnchor(g, routeFinish, scale, new Color(0xffbf47));
+                }
+            }
         } finally {
             g.dispose();
         }
+    }
+
+    private static void paintRouteAnchor(Graphics2D g, Node node, float scale, Color colour) {
+        double radius = 6 / scale;
+        Shape shape = new Ellipse2D.Double(node.x() + 0.5 - radius, node.y() + 0.5 - radius, 2 * radius, 2 * radius);
+        g.setColor(colour);
+        g.fill(shape);
+        g.setColor(Color.BLACK);
+        g.setStroke(new BasicStroke(1.5f / scale));
+        g.draw(shape);
     }
 
     private static void paintTunnel(Graphics2D graphics, Road road, float scale) {
@@ -892,12 +1027,18 @@ final class RoadTool extends AbstractOperation {
     private static final String NO_EDGE = "None";
 
     private static final String EDIT_ROAD = "Edit road";
+    private static final String AUTO_ROUTE = "Auto route";
     private static final String ROUNDABOUT = "Roundabout";
 
     private final JComboBox<Object> mode = new JComboBox<>(new Object[] {
-            EDIT_ROAD, RoadDetail.Kind.CROSSWALK, RoadDetail.Kind.STOP, RoadDetail.Kind.ARROW,
+            EDIT_ROAD, AUTO_ROUTE, RoadDetail.Kind.CROSSWALK, RoadDetail.Kind.STOP, RoadDetail.Kind.ARROW,
             RoadDetail.Kind.PARKING, RoadDetail.Kind.ENTRANCE, ROUNDABOUT
     });
+    private final JLabel routeStatus = new JLabel("Click the start point");
+    private Node routeStart, routeFinish;
+    private SwingWorker<RoadPlanner.Result, Void> routeWorker;
+    private int preferredGrade = 15;
+    private boolean avoidLongStraights = true;
     private final JSpinner detailSize = new JSpinner();
 
     private final JPanel panel = new JPanel();

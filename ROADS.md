@@ -43,3 +43,10 @@ Roads are saved per dimension in the world file. The editor previews the plan vi
 - **Width** and **Lanes** apply per direction. The motorway dialog offers one to eight lanes per side and a median of 1–24 blocks, with a minimum of three blocks when a barrier is enabled. The ordinary surface, edge and marking selectors apply to both sides. Segment style overrides still apply.
 - Enable **Dashed lane separators** for dashed lane dividers and solid shoulder lines on both carriageways. A crossing interrupts the median, barrier and lane markings. Ramps and grade-separated interchanges can be drawn separately.
 - Use broad curves, especially with a wide median or several lanes. The motorway is a surface road. Parking bays, driveways, roundabout and tunnel settings apply to other roads.
+
+## Automatic road routing
+
+- Choose **Auto route…**, set the preferred grade and whether to avoid long straights, then click the start and finish. The search runs in the background. Right-click to cancel or change the start point.
+- The planner favours a short route across dry terrain, avoiding missing or protected areas and penalising steep ground. It samples the route's centre and sides within a search area around the endpoints. **Avoid long straights** gives a soft preference to broad bends where terrain permits them.
+- The result is a new road with editable points and **Smooth roadbed** enabled. It uses the current road style, including motorway settings when selected. The tool uses curves when they remain close to the assessed route. It falls back to straight segments if smoothing would cut across unsuitable terrain.
+- The preferred grade is a target. Some short stretches may be steeper. Use **Profile…** to review them before export. If the search finds no dry connection, try moving the endpoints or splitting the trip into shorter parts. It does not create bridges or tunnels automatically.

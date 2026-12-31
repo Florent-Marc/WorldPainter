@@ -281,6 +281,81 @@ public class RoadTest {
     }
 
     @Test
+    public void automaticRouteGoesAroundSteepGround() {
+        addRoutingTerrain(2, (x, y) -> x >= 60 && x <= 100 && y >= 48 && y <= 80 ? 100 : 64, false);
+        Node start = new Node(16, 64), finish = new Node(148, 64);
+        dimension.registerUndoManager(new UndoManager());
+        Dimension snapshot = dimension.getSnapshot();
+        RoadPlanner.Result result = RoadPlanner.plan(snapshot, start, finish,
+                new RoadPlanner.Options(15, true, 7), () -> false);
+        assertEquals(start, result.points().get(0));
+        assertEquals(finish, result.points().get(result.points().size() - 1));
+        assertTrue("The route goes around the ridge",
+                result.points().stream().anyMatch(node -> node.y() <= 44 || node.y() >= 84));
+        Road road = new Road(result.points(), 7, Terrain.STONE, result.curved());
+        double[] xy = new double[6];
+        double lastX = 0, lastY = 0;
+        for (var it = road.path().getPathIterator(null, 0.2); !it.isDone(); it.next()) {
+            if (it.currentSegment(xy) == java.awt.geom.PathIterator.SEG_LINETO) {
+                int samples = Math.max(1, (int) Math.ceil(Math.hypot(xy[0] - lastX, xy[1] - lastY)));
+                for (int i = 1; i <= samples; i++) {
+                    int x = (int) Math.floor(lastX + (xy[0] - lastX) * i / samples);
+                    int y = (int) Math.floor(lastY + (xy[1] - lastY) * i / samples);
+                    assertEquals(64, dimension.getIntHeightAt(x, y));
+                }
+            }
+            lastX = xy[0];
+            lastY = xy[1];
+        }
+    }
+
+    @Test
+    public void automaticRouteAddsGentleBendsWhenAsked() {
+        addRoutingTerrain(3, (x, y) -> 64, false);
+        Node start = new Node(24, 64), finish = new Node(328, 64);
+        RoadPlanner.Result winding = RoadPlanner.plan(dimension, start, finish,
+                new RoadPlanner.Options(15, true, 9), () -> false);
+        RoadPlanner.Result straight = RoadPlanner.plan(dimension, start, finish,
+                new RoadPlanner.Options(15, false, 9), () -> false);
+        assertEquals(start, winding.points().get(0));
+        assertEquals(finish, winding.points().get(winding.points().size() - 1));
+        assertTrue(winding.curved());
+        assertTrue(winding.points().stream().anyMatch(node -> Math.abs(node.y() - 64) >= 5));
+        assertTrue(straight.points().stream().allMatch(node -> node.y() == 64));
+        double length = 0;
+        for (int i = 1; i < winding.points().size(); i++) {
+            Node a = winding.points().get(i - 1), b = winding.points().get(i);
+            length += Math.hypot(b.x() - a.x(), b.y() - a.y());
+        }
+        assertTrue(length < 350);
+    }
+
+    @Test
+    public void automaticRouteAvoidsWaterWhenThereIsNoDryConnection() {
+        addRoutingTerrain(1, (x, y) -> 64, true);
+        RoadPlanner.Options options = new RoadPlanner.Options(15, true, 5);
+        dimension.registerUndoManager(new UndoManager());
+        assertTrue(RoadPlanner.plan(dimension.getSnapshot(), new Node(12, 64), new Node(108, 64),
+                options, () -> false).points().isEmpty());
+        assertThrows(java.util.concurrent.CancellationException.class,
+                () -> RoadPlanner.plan(dimension, new Node(12, 64), new Node(108, 64), options, () -> true));
+    }
+
+    private void addRoutingTerrain(int tileCount, java.util.function.IntBinaryOperator height, boolean waterBarrier) {
+        for (int tileX = 0; tileX < tileCount; tileX++) {
+            Tile tile = new Tile(tileX, 0, -64, 320);
+            for (int x = 0; x < Constants.TILE_SIZE; x++) {
+                int worldX = tileX * Constants.TILE_SIZE + x;
+                for (int y = 0; y < Constants.TILE_SIZE; y++) {
+                    tile.setHeight(x, y, height.applyAsInt(worldX, y));
+                    tile.setWaterLevel(x, y, waterBarrier && worldX >= 60 && worldX < 68 ? 67 : 62);
+                }
+            }
+            dimension.addTile(tile);
+        }
+    }
+
+    @Test
     public void editUndoRedoAndSave() throws Exception {
         UndoManager history = new UndoManager();
         dimension.registerUndoManager(history);
