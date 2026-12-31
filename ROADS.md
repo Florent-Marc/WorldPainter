@@ -36,3 +36,10 @@ Roads are saved per dimension in the world file. The editor previews the plan vi
 - The dashed purple trace marks a tunnel on the map. **Profile…** shows the planned roof and warns where the centreline has less than one block of cover. Exposed roof near the portals is expected. Use **Point Y…** to set the floor elevation where required, and position both portals at the foot of the slope.
 - The tunnel follows the road's grade, with the road surface and lane markings on its floor. It uses a rectangular bore, lined walls and roof, and a short open cut at each mouth. Connect surface approaches at the portal points.
 - Choose a route away from water and other tunnels at the same elevation. The tunnel does not drain water or route itself around underground structures. Roadside parking and driveways apply to surface roads.
+
+## Motorways
+
+- Choose **Motorway…** before drawing, or select an open surface road and convert it. The same points control both carriageways. **Motorway settings…** changes the median width, median terrain and optional iron barrier, or returns the route to a single carriageway.
+- **Width** and **Lanes** apply per direction. The motorway dialog offers one to eight lanes per side and a median of 1–24 blocks, with a minimum of three blocks when a barrier is enabled. The ordinary surface, edge and marking selectors apply to both sides. Segment style overrides still apply.
+- Enable **Dashed lane separators** for dashed lane dividers and solid shoulder lines on both carriageways. A crossing interrupts the median, barrier and lane markings. Ramps and grade-separated interchanges can be drawn separately.
+- Use broad curves, especially with a wide median or several lanes. The motorway is a surface road. Parking bays, driveways, roundabout and tunnel settings apply to other roads.

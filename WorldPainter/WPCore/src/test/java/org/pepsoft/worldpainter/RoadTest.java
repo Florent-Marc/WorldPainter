@@ -218,16 +218,7 @@ public class RoadTest {
                 }
             }
         }
-        var world = (MinecraftWorld) Proxy.newProxyInstance(
-                getClass().getClassLoader(), new Class<?>[] {MinecraftWorld.class},
-                (proxy, method, args) -> {
-                    if ("getChunkForEditing".equals(method.getName())) {
-                        int x = (int) args[0], z = (int) args[1];
-                        return z == 2 && x >= 0 && x < chunks.length ? chunks[x] : null;
-                    }
-                    throw new UnsupportedOperationException(method.getName());
-                });
-        RoadTunnel.export(dimension, platform, world, new Rectangle(0, 0, 128, 128));
+        RoadTunnel.export(dimension, platform, worldForChunks(chunks), new Rectangle(0, 0, 128, 128));
         var chunk = chunks[0];
         assertSame(Material.AIR, chunk.getMaterial(11, 66, 8));
         assertSame(Material.ANDESITE, chunk.getMaterial(11, 64, 8));
@@ -236,6 +227,57 @@ public class RoadTest {
         assertSame(Material.STONE, chunk.getMaterial(11, 80, 8));
         assertSame(Material.AIR, chunk.getMaterial(4, 70, 8));
         assertSame(Material.STONE, chunks[2].getMaterial(2, 66, 8));
+    }
+
+    @Test
+    public void motorwayExportsTwoCarriagewaysAndBreaksRailAtCrossing() {
+        var platform = DefaultPlugin.JAVA_ANVIL_1_19;
+        Tile tile = new Tile(0, 0, -64, 320);
+        for (int x = 0; x < Constants.TILE_SIZE; x++) {
+            for (int z = 0; z < Constants.TILE_SIZE; z++) {
+                tile.setHeight(x, z, x < 15 ? 64 : 65);
+            }
+        }
+        dimension.addTile(tile);
+        Road.Style motorwayStyle = new Road.Style(11, Terrain.ANDESITE, Terrain.GRAVEL, true, 1, 2, Terrain.DIORITE);
+        Road motorway = new Road(List.of(new Node(8, 40), new Node(104, 40)), 11, Terrain.ANDESITE, false)
+                .withMotorway(new RoadMotorway.Options(5, Terrain.GRASS, true), motorwayStyle);
+        Road crossing = new Road(List.of(new Node(24, 10), new Node(24, 75)), 3, Terrain.COBBLESTONE, false);
+        dimension.setAttribute(ROADS, List.of(motorway, crossing), true);
+        dimension.registerUndoManager(new UndoManager());
+        dimension.rememberChanges();
+        Road.applyForExport(dimension, null);
+
+        assertSame(Terrain.GRASS, dimension.getTerrainAt(9, 40));
+        assertSame(Terrain.ANDESITE, dimension.getTerrainAt(9, 34));
+        assertSame(Terrain.ANDESITE, dimension.getTerrainAt(9, 46));
+        assertSame(Terrain.DIORITE, dimension.getTerrainAt(9, 32));
+        assertSame(Terrain.DIORITE, dimension.getTerrainAt(9, 48));
+        assertSame(Terrain.GRAVEL, dimension.getTerrainAt(9, 53));
+        assertSame(Terrain.COBBLESTONE, dimension.getTerrainAt(24, 40));
+
+        Chunk[] chunks = {new MC118AnvilChunk(0, 2, -64, 320), new MC118AnvilChunk(1, 2, -64, 320)};
+        RoadMotorway.exportBarriers(dimension, platform, worldForChunks(chunks), new Rectangle(0, 0, 32, 64));
+        assertTrue(chunks[0].getMaterial(10, 65, 8).isNamed(Material.IRON_BARS.name));
+        assertTrue(chunks[0].getMaterial(10, 65, 8).is(Material.EAST));
+        assertTrue(chunks[0].getMaterial(14, 66, 8).is(Material.EAST));
+        assertSame(Material.AIR, chunks[1].getMaterial(8, 66, 8));
+        assertTrue(dimension.undoChanges());
+        assertNotSame(Terrain.ANDESITE, dimension.getTerrainAt(9, 34));
+    }
+
+    private MinecraftWorld worldForChunks(Chunk[] chunks) {
+        return (MinecraftWorld) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {MinecraftWorld.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getChunkForEditing" -> {
+                        int x = (int) args[0], z = (int) args[1];
+                        yield z == 2 && x >= 0 && x < chunks.length ? chunks[x] : null;
+                    }
+                    case "getMinHeight" -> chunks[0].getMinHeight();
+                    case "getMaxHeight" -> chunks[0].getMaxHeight();
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
     }
 
     @Test

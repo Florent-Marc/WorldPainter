@@ -42,6 +42,7 @@ final class RoadTool extends AbstractOperation {
         start.setToolTipText("Finish this road and start another");
         start.addActionListener(e -> {
             mode.setSelectedItem(EDIT_ROAD);
+            draftMotorway = null;
             select(-1);
         });
         actions.add(start);
@@ -52,6 +53,9 @@ final class RoadTool extends AbstractOperation {
         });
         actions.add(remove);
         panel.add(actions);
+        motorwayButton.addActionListener(e -> configureMotorway());
+        motorwayButton.setToolTipText("Build two carriageways along a single line");
+        panel.add(motorwayButton);
         radiusButton.setEnabled(false);
         radiusButton.addActionListener(e -> resizeRoundabout());
         radiusButton.setToolTipText("Change radius while keeping connected approaches");
@@ -112,7 +116,10 @@ final class RoadTool extends AbstractOperation {
         curved.addActionListener(e -> updateStyle());
         markings.addActionListener(e -> updateStyle());
         smooth.addActionListener(e -> updateStyle());
-        view.addPropertyChangeListener("dimension", e -> select(-1));
+        view.addPropertyChangeListener("dimension", e -> {
+            draftMotorway = null;
+            select(-1);
+        });
     }
 
     private void configurePicker(JComboBox<Terrain> picker, Terrain initial) {
@@ -238,7 +245,12 @@ final class RoadTool extends AbstractOperation {
         remove.setEnabled(selected >= 0);
         radiusButton.setEnabled(selected >= 0 && roads.get(selected).loop());
         boolean openRoad = selected >= 0 && !roads.get(selected).loop() && roads.get(selected).segmentCount() > 0;
-        tunnelButton.setEnabled(openRoad);
+        tunnelButton.setEnabled(openRoad && roads.get(selected).motorway() == null);
+        motorwayButton.setEnabled(selected < 0 || (!roads.get(selected).loop() && roads.get(selected).tunnel() == null));
+        boolean motorway = selected >= 0 ? roads.get(selected).motorway() != null : draftMotorway != null;
+        motorwayButton.setText(motorway ? "Motorway settings…" : "Motorway…");
+        width.setToolTipText(motorway ? "Width of each carriageway, in blocks" : "Total road width, in blocks");
+        lanes.setToolTipText(motorway ? "Number of lanes per direction" : "Number of lanes on this road");
         tunnelButton.setText(openRoad && roads.get(selected).tunnel() != null ? "Tunnel settings…" : "Tunnel…");
         segmentOnly.setEnabled(hasSegment());
         if (!hasSegment()) {
@@ -275,7 +287,8 @@ final class RoadTool extends AbstractOperation {
         return new Road(points, style.width(), style.surface(), curved.isSelected(), style.edge(),
                 style.markings(), smooth.isSelected(), slopes.isSelected(), style.edgeWidth(),
                 selected >= 0 && roads().get(selected).loop(), style.lanes(), style.markingTerrain(),
-                selected >= 0 ? roads().get(selected).tunnel() : null);
+                selected >= 0 ? roads().get(selected).tunnel() : null,
+                selected >= 0 ? roads().get(selected).motorway() : draftMotorway);
     }
 
     private void updateStyle() {
@@ -399,8 +412,70 @@ final class RoadTool extends AbstractOperation {
         }
     }
 
+    private void configureMotorway() {
+        Road road = selected >= 0 ? roads().get(selected) : null;
+        if (road != null && (road.loop() || road.tunnel() != null)) {
+            return;
+        }
+        RoadMotorway.Options existing = road != null ? road.motorway() : draftMotorway;
+        Road.Style style = road != null ? road.defaultStyle() : chosenStyle();
+        JCheckBox enabled = new JCheckBox("Dual carriageway", true);
+        int startLanes = existing == null ? Math.max(2, style.lanes()) : style.lanes();
+        int startWidth = existing == null ? Math.max(11, style.width()) : style.width();
+        JSpinner perSide = new JSpinner(new SpinnerNumberModel(startLanes, 1, 8, 1));
+        JSpinner sideWidth = new JSpinner(new SpinnerNumberModel(startWidth, 1, 64, 1));
+        JSpinner medianWidth = new JSpinner(new SpinnerNumberModel(existing == null ? 5 : existing.medianWidth(), 1, 24, 1));
+        JComboBox<Terrain> median = new JComboBox<>();
+        configurePicker(median, existing == null ? Terrain.GRASS : existing.medianTerrain());
+        median.setRenderer(new TerrainListCellRenderer(view.getColourScheme()));
+        JCheckBox barrier = new JCheckBox("Central iron barrier", existing == null || existing.barrier());
+        JPanel settings = new JPanel();
+        settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+        settings.add(enabled);
+        settings.add(setting("Lanes per direction", perSide));
+        settings.add(setting("Width per carriageway", sideWidth));
+        settings.add(setting("Median width", medianWidth));
+        settings.add(setting("Median terrain", median));
+        settings.add(barrier);
+        if (JOptionPane.showConfirmDialog(panel, settings, "Motorway", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        boolean divided = enabled.isSelected();
+        RoadMotorway.Options options = divided ? new RoadMotorway.Options(
+                Math.max((Integer) medianWidth.getValue(), barrier.isSelected() ? 3 : 1),
+                (Terrain) median.getSelectedItem(), barrier.isSelected()) : null;
+        if (divided) {
+            int laneCount = (Integer) perSide.getValue();
+            Terrain shoulder = style.edge() != null || existing != null ? style.edge() : Terrain.GRAVEL;
+            int minimum = 2 * laneCount + (shoulder != null ? 2 * style.edgeWidth() : 0);
+            style = new Road.Style(Math.max((Integer) sideWidth.getValue(), minimum),
+                    road == null && existing == null ? Terrain.GREY_STAINED_CLAY : style.surface(),
+                    shoulder, existing == null || style.markings(), style.edgeWidth(), laneCount, style.markingTerrain());
+        }
+        mode.setSelectedItem(EDIT_ROAD);
+        if (road != null) {
+            replace(road.withMotorway(options, style));
+        } else {
+            draftMotorway = options;
+            updating = true;
+            try {
+                width.setValue(style.width());
+                lanes.setValue(style.lanes());
+                refreshPicker(surface, style.surface());
+                edge.setSelectedItem(style.edge() == null ? NO_EDGE : style.edge());
+                markings.setSelected(style.markings());
+            } finally {
+                updating = false;
+            }
+            select(-1);
+        }
+    }
+
     private void configureTunnel() {
-        if (selected < 0 || roads().get(selected).loop() || roads().get(selected).segmentCount() < 1) {
+        if (selected < 0 || roads().get(selected).loop() || roads().get(selected).motorway() != null
+                || roads().get(selected).segmentCount() < 1) {
             return;
         }
         Road road = roads().get(selected);
@@ -497,7 +572,11 @@ final class RoadTool extends AbstractOperation {
             for (int j = 0; j < road.segmentCount(); j++) {
                 RoadDetail.Alignment alignment = new RoadDetail.Alignment(road.path(j, j + 1));
                 RoadDetail.Projection projection = alignment.project(clicked.x() + 0.5, clicked.y() + 0.5);
-                double tolerance = radius + (nearEdge ? road.styleAt(j).width() / 2.0 : 0);
+                int width = road.styleAt(j).width();
+                if (road.motorway() != null) {
+                    width = width * 2 + road.motorway().medianWidth();
+                }
+                double tolerance = radius + (nearEdge ? width / 2.0 : 0);
                 if (projection.distanceSquared() <= tolerance * tolerance && projection.distanceSquared() < best) {
                     best = projection.distanceSquared();
                     result = new Snap(i, j, projection, alignment.frame(projection.fraction()));
@@ -532,7 +611,8 @@ final class RoadTool extends AbstractOperation {
         }
         List<Road> edited = new ArrayList<>(roads());
         Road road = edited.get(snap.road);
-        if (road.tunnel() != null && (kind == RoadDetail.Kind.PARKING || kind == RoadDetail.Kind.ENTRANCE)) {
+        if (road.motorway() != null
+                || (road.tunnel() != null && (kind == RoadDetail.Kind.PARKING || kind == RoadDetail.Kind.ENTRANCE))) {
             Toolkit.getDefaultToolkit().beep();
             return;
         }
@@ -706,12 +786,18 @@ final class RoadTool extends AbstractOperation {
                     Area crossing = new Area(section.outer());
                     crossing.intersect(crossings.get(i));
                     surface.add(crossing);
-                    if (section.outer() != section.inner()) {
+                    if (section.style().edge() != null && section.outer() != section.inner()) {
                         g.setColor(terrainColour(section.style().edge()));
                         g.fill(section.outer());
                     }
                     g.setColor(terrainColour(section.style().surface()));
                     g.fill(surface);
+                    if (section.median() != null) {
+                        Area median = new Area(section.median());
+                        median.subtract(crossing);
+                        g.setColor(terrainColour(section.medianTerrain()));
+                        g.fill(median);
+                    }
                     if (section.centre() != null) {
                         Area stripes = new Area(section.centre());
                         stripes.intersect(new Area(section.inner()));
@@ -721,7 +807,14 @@ final class RoadTool extends AbstractOperation {
                     }
                 }
             }
-            for (Road road : drawn) {
+            for (int i = 0; i < drawn.size(); i++) {
+                Road road = drawn.get(i);
+                if (road.motorway() != null && road.motorway().barrier()) {
+                    Area rail = new Area(RoadMotorway.barrierShape(road));
+                    rail.subtract(crossings.get(i));
+                    g.setColor(new Color(0xa6a7ae));
+                    g.fill(rail);
+                }
                 if (road.tunnel() != null) {
                     continue;
                 }
@@ -825,6 +918,8 @@ final class RoadTool extends AbstractOperation {
     private final JButton elevation = new JButton("Point Y…");
     private final JButton profile = new JButton("Profile…");
     private int selected = -1, dragging = -1, point = -1;
+    private final JButton motorwayButton = new JButton("Motorway…");
+    private RoadMotorway.Options draftMotorway;
     private final JButton tunnelButton = new JButton("Tunnel…");
     private final JButton radiusButton = new JButton("Roundabout radius…");
     private Node ringDragStart;

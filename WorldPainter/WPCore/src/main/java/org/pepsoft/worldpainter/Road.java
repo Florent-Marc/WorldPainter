@@ -24,13 +24,13 @@ import static org.pepsoft.worldpainter.Constants.TILE_SIZE;
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE_BITS;
 
 /** Editable centreline in block coordinates. Replacing a road is one undoable edit. */
-public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain, RoadTunnel.Options tunnel) implements Serializable, Immutable {
+public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain, RoadTunnel.Options tunnel, RoadMotorway.Options motorway) implements Serializable, Immutable {
     public Road {
         nodes = List.copyOf(nodes);
         edgeWidth = edgeWidth == 0 ? 1 : edgeWidth;
         lanes = lanes == 0 ? (markings ? 2 : 1) : lanes;
         markingTerrain = markingTerrain == null ? MARKING_TERRAIN : markingTerrain;
-        if ((loop && tunnel != null) || nodes.size() < (loop ? 3 : 1) || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8 || lanes < 1 || lanes > 8) {
+        if ((loop && (tunnel != null || motorway != null)) || (tunnel != null && motorway != null) || nodes.size() < (loop ? 3 : 1) || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8 || lanes < 1 || lanes > 8) {
             throw new IllegalArgumentException("Invalid road");
         }
     }
@@ -58,8 +58,19 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, null);
     }
 
+    public Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings,
+                boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain,
+                RoadTunnel.Options tunnel) {
+        this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, tunnel, null);
+    }
+
+    public Road withMotorway(RoadMotorway.Options options, Style style) {
+        return new Road(nodes, style.width, style.surface, curved, style.edge, style.markings, smooth, slopes,
+                style.edgeWidth, loop, style.lanes, style.markingTerrain, tunnel, options);
+    }
+
     public Road withTunnel(RoadTunnel.Options options) {
-        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, options);
+        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, options, motorway);
     }
 
     public static Road roundabout(int x, int y, int radius, Style style, boolean smooth, boolean slopes) {
@@ -125,7 +136,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     }
 
     public Road withNodes(List<Node> points) {
-        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, tunnel);
+        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, tunnel, motorway);
     }
 
     /**
@@ -286,10 +297,14 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                 last++;
             }
             Path2D path = path(first, last);
-            Shape outer = outline(path, style.width);
-            Shape inner = style.pavedWidth() < style.width ? outline(path, style.pavedWidth()) : outer;
-            Shape centre = style.markings && style.lanes > 1 ? laneMarkings(path, style) : null;
-            sections.add(new Section(path, style, outer, inner, centre));
+            if (motorway != null) {
+                sections.add(RoadMotorway.section(path, style, motorway));
+            } else {
+                Shape outer = outline(path, style.width);
+                Shape inner = style.pavedWidth() < style.width ? outline(path, style.pavedWidth()) : outer;
+                Shape centre = style.markings && style.lanes > 1 ? laneMarkings(path, style) : null;
+                sections.add(new Section(path, style, outer, inner, centre, null, null, style.width));
+            }
             first = last;
         }
         return sections;
@@ -297,7 +312,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
 
     public List<RoadDetail.Geometry> detailGeometry() {
         List<RoadDetail.Geometry> result = new ArrayList<>();
-        if (nodes.stream().noneMatch(node -> !node.details.isEmpty())) {
+        if (motorway != null || nodes.stream().noneMatch(node -> !node.details.isEmpty())) {
             return result;
         }
         Area carriageway = new Area();
@@ -344,7 +359,8 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                 10, new float[] {3, 5}, 0).createStrokedShape(path);
     }
 
-    public record Section(Path2D path, Style style, Shape outer, Shape inner, Shape centre) {}
+    public record Section(Path2D path, Style style, Shape outer, Shape inner, Shape centre,
+                          Shape median, Terrain medianTerrain, int totalWidth) {}
 
     /** At-grade crossings use the overlapping roadway as unmarked pavement. */
     public static List<Area> crossings(List<List<Section>> networks) {
@@ -455,7 +471,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     private static void applySection(Dimension dimension, Set<Point> tiles, Section section, Area crossing,
                                      RoadGrade profile, Area pavement) {
         boolean slopes = pavement != null;
-        float width = section.style.width;
+        float width = section.totalWidth;
         Shape footprint = slopes ? outline(section.path, width + 2 * SLOPE_WIDTH) : section.outer;
         Rectangle bounds = footprint.getBounds();
         for (Point coords : tiles) {
@@ -481,7 +497,9 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                         if (!slopes) {
                             Terrain terrain = configured(section.style.surface, Terrain.STONE);
                             if (!crossing.contains(px, py)) {
-                                if (!section.inner.contains(px, py)) {
+                                if (section.median != null && section.median.contains(px, py)) {
+                                    terrain = configured(section.medianTerrain, Terrain.GRASS);
+                                } else if (section.style.edge != null && !section.inner.contains(px, py)) {
                                     terrain = configured(section.style.edge, terrain);
                                 } else if (section.centre != null && section.centre.contains(px, py)) {
                                     terrain = configured(section.style.markingTerrain, MARKING_TERRAIN);
