@@ -58,6 +58,8 @@ import static org.pepsoft.worldpainter.WPTileProvider.Effect.FADE_TO_FIFTY_PERCE
  * @author pepijn
  */
 public class WorldPainter extends WorldPainterView implements MouseMotionListener, PropertyChangeListener, Dimension.Listener {
+    final RoadTool roadTool = new RoadTool(this);
+
     public WorldPainter(ColourScheme colourScheme, CustomBiomeManager customBiomeManager) {
         super(false, false);
         this.colourScheme = colourScheme;
@@ -721,6 +723,7 @@ public class WorldPainter extends WorldPainterView implements MouseMotionListene
                 if (drawOverlays) {
                     drawOverlays(g2);
                 }
+                roadTool.paint(g2, scale);
                 if (drawBrush || drawViewDistance || drawWalkingDistance) {
                     g2.setColor(Color.BLACK);
                     g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);

@@ -358,6 +358,8 @@ public abstract class AbstractWorldExporter implements WorldExporter {
             }
         } while (! done);
 
+        Road.applyForExport(dimension, selectedTiles);
+
         // Update the floor dimensions, if any, of all TunnelLayers
         for (CustomLayer customLayer: dimension.getCustomLayers()) {
             if ((customLayer instanceof TunnelLayer) && (((TunnelLayer) customLayer).getFloorMode() == CUSTOM_DIMENSION)) {

@@ -1931,6 +1931,7 @@ public final class App extends JFrame implements BrushControl,
 
     boolean performUndo() {
         if ((currentUndoManager != null) && currentUndoManager.undo()) {
+            view.roadTool.historyChanged();
             currentUndoManager.armSavePoint();
             return true;
         } else {
@@ -1940,6 +1941,7 @@ public final class App extends JFrame implements BrushControl,
 
     boolean performRedo() {
         if ((currentUndoManager != null) && currentUndoManager.redo()) {
+            view.roadTool.historyChanged();
             currentUndoManager.armSavePoint();
             return true;
         } else {
@@ -3144,6 +3146,7 @@ public final class App extends JFrame implements BrushControl,
         });
         clearSelectionButton.putClientProperty(KEY_HELP_KEY, "Operation/ClearSelection");
         toolPanel.add(clearSelectionButton);
+        toolPanel.add(createButtonForOperation(view.roadTool));
 
         while ((toolPanel.getComponentCount() % 4) != 0) {
             toolPanel.add(Box.createGlue());
