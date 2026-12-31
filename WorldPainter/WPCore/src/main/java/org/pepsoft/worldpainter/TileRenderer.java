@@ -137,16 +137,18 @@ public final class TileRenderer {
      * @param dy The vertical offset at which to render the tile.
      */
     public void renderTile(Tile tile, Image image, int dx, int dy) {
-        // TODO this deadlocks background painting. Find out why:
-//        synchronized (tile) {
-
         final int tileX = tile.getX(), tileY = tile.getY();
-        for (int x = 0; x < TILE_SIZE; x++) {
-            for (int y = 0; y < TILE_SIZE; y++) {
-                final float height = tile.getHeight(x, y);
-                floatHeightCache[x | (y << TILE_SIZE_BITS)] = height;
-                intHeightCache[x | (y << TILE_SIZE_BITS)] = Math.round(height);
-                intFluidHeightCache[x | (y << TILE_SIZE_BITS)] = tile.getWaterLevel(x, y);
+        if (tile.getClass() == Tile.class) {
+            tile.copyRenderHeights(floatHeightCache, intHeightCache, intFluidHeightCache);
+        } else {
+            // Views and snapshots may override the accessors or use different storage.
+            for (int x = 0; x < TILE_SIZE; x++) {
+                for (int y = 0; y < TILE_SIZE; y++) {
+                    final float height = tile.getHeight(x, y);
+                    floatHeightCache[x | (y << TILE_SIZE_BITS)] = height;
+                    intHeightCache[x | (y << TILE_SIZE_BITS)] = Math.round(height);
+                    intFluidHeightCache[x | (y << TILE_SIZE_BITS)] = tile.getWaterLevel(x, y);
+                }
             }
         }
 
@@ -274,7 +276,6 @@ public final class TileRenderer {
         } finally {
             g2.dispose();
         }
-//        }
     }
 
     /**
@@ -350,7 +351,7 @@ public final class TileRenderer {
                     || (deltas[1][2] < 0))) {
             return BLACK;
         }
-        final int waterLevel = tile.getWaterLevel(x, y);
+        final int waterLevel = intFluidHeightCache[offset];
         fluidHeights[1][0] = getNeighbourFluidHeight(tile, x, y, 0, -1, waterLevel);
         fluidDeltas [1][0] = fluidHeights[1][0] - waterLevel;
         fluidHeights[0][1] = getNeighbourFluidHeight(tile, x, y, -1, 0, waterLevel);

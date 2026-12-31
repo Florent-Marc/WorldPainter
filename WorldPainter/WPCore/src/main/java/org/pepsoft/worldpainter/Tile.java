@@ -199,6 +199,20 @@ public class Tile extends InstanceKeeper implements Serializable, UndoListener, 
         }
     }
 
+    // Fill the renderer's reusable buffers under one short lock. Never hold the
+    // tile lock while rendering pixels or consulting neighbouring tiles.
+    synchronized void copyRenderHeights(float[] heights, int[] rounded, int[] fluids) {
+        ensureReadable(tall ? TALL_HEIGHTMAP : HEIGHTMAP);
+        ensureReadable(tall ? TALL_WATERLEVEL : WATERLEVEL);
+        for (int i = 0; i < TILE_SIZE * TILE_SIZE; i++) {
+            final int raw = tall ? tallHeightMap[i] : (heightMap[i] & 0xffff);
+            final float height = raw / 256f + minHeight;
+            heights[i] = height;
+            rounded[i] = Math.round(height);
+            fluids[i] = (tall ? (tallWaterLevel[i] & 0xffff) : (waterLevel[i] & 0xff)) + minHeight;
+        }
+    }
+
     public float getLowestHeight() {
         return getLowestRawHeight() / 256f + minHeight;
     }
