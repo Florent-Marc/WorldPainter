@@ -35,16 +35,76 @@ public final class RoadPlanner {
         }
     }
 
-    public static Result plan(Dimension dimension, Road.Node start, Road.Node finish, Options options,
-                              BooleanSupplier cancelled) {
-        return new RoadPlanner(dimension, start, finish, options, cancelled).plan();
+    public record Zone(int minX, int minY, int maxX, int maxY) {
+        public Zone {
+            if (minX > maxX || minY > maxY) {
+                throw new IllegalArgumentException("Invalid avoidance zone");
+            }
+        }
+
+        public boolean contains(double x, double y) {
+            return x >= minX && x <= maxX && y >= minY && y <= maxY;
+        }
     }
 
-    private RoadPlanner(Dimension dimension, Road.Node start, Road.Node finish, Options options, BooleanSupplier cancelled) {
+    /** Immutable guidance captured with the terrain before starting a search. */
+    public static final class Guidance {
+        public Guidance(List<Zone> zones, List<Road> preferredRoads) {
+            this.zones = zones.stream().map(zone -> new java.awt.geom.Rectangle2D.Double(
+                    zone.minX - 0.5, zone.minY - 0.5, (double) zone.maxX - zone.minX + 1,
+                    (double) zone.maxY - zone.minY + 1)).toList();
+            var stroke = new java.awt.BasicStroke(6);
+            corridors = preferredRoads.stream().map(road -> stroke.createStrokedShape(road.path())).toList();
+            bounds = corridors.stream().map(java.awt.Shape::getBounds2D).toList();
+        }
+
+        public double minimumCostPerBlock() {
+            return corridors.isEmpty() ? 1 : 0.45;
+        }
+
+        private boolean excluded(double x, double y, double endX, double endY, double shoulder) {
+            for (var zone : zones) {
+                if (new java.awt.geom.Rectangle2D.Double(zone.x - shoulder, zone.y - shoulder,
+                        zone.width + 2 * shoulder, zone.height + 2 * shoulder).intersectsLine(x, y, endX, endY)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private double baseCost(double x, double y) {
+            for (int i = 0; i < corridors.size(); i++) {
+                if (bounds.get(i).contains(x + 0.5, y + 0.5) && corridors.get(i).contains(x + 0.5, y + 0.5)) {
+                    return 0.45;
+                }
+            }
+            return 1;
+        }
+
+        private final List<java.awt.geom.Rectangle2D.Double> zones;
+        private final List<java.awt.Shape> corridors;
+        private final List<java.awt.geom.Rectangle2D> bounds;
+    }
+
+    public static final Guidance UNCONSTRAINED = new Guidance(List.of(), List.of());
+
+    public static Result plan(Dimension dimension, Road.Node start, Road.Node finish, Options options,
+                              BooleanSupplier cancelled) {
+        return plan(dimension, start, finish, options, UNCONSTRAINED, cancelled);
+    }
+
+    public static Result plan(Dimension dimension, Road.Node start, Road.Node finish, Options options,
+                              Guidance guidance, BooleanSupplier cancelled) {
+        return new RoadPlanner(dimension, start, finish, options, guidance, cancelled).plan();
+    }
+
+    private RoadPlanner(Dimension dimension, Road.Node start, Road.Node finish, Options options,
+                        Guidance guidance, BooleanSupplier cancelled) {
         this.dimension = dimension;
         this.start = start;
         this.finish = finish;
         this.options = options;
+        this.guidance = guidance;
         this.cancelled = cancelled;
         double dx = (double) finish.x() - start.x(), dy = (double) finish.y() - start.y();
         directDistance = Math.hypot(dx, dy);
@@ -85,7 +145,7 @@ public final class RoadPlanner {
         Arrays.fill(scores, Double.POSITIVE_INFINITY);
         scores[startCell] = 0;
         PriorityQueue<Visit> open = new PriorityQueue<>();
-        open.add(new Visit(startCell, 0, directDistance));
+        open.add(new Visit(startCell, 0, directDistance * guidance.minimumCostPerBlock()));
         int end = -1;
         double endCost = Double.POSITIVE_INFINITY;
         while (!open.isEmpty()) {
@@ -116,7 +176,7 @@ public final class RoadPlanner {
                     }
                     int next = nextRow * grid.columns + nextColumn;
                     int nx = grid.x(nextColumn), ny = grid.y(nextRow);
-                    double distanceCost = Math.hypot(dx, dy) * grid.step;
+                    double distanceCost = Math.hypot(dx, dy) * grid.step * guidance.minimumCostPerBlock();
                     if (current.cost + distanceCost >= scores[next]) {
                         continue;
                     }
@@ -124,7 +184,7 @@ public final class RoadPlanner {
                     if (cost < scores[next]) {
                         scores[next] = cost;
                         previous[next] = current.cell;
-                        open.add(new Visit(next, cost, cost + distanceToFinish(nx, ny)));
+                        open.add(new Visit(next, cost, cost + distanceToFinish(nx, ny) * guidance.minimumCostPerBlock()));
                     }
                 }
             }
@@ -151,6 +211,9 @@ public final class RoadPlanner {
     private double edgeCost(double x, double y, double endX, double endY) {
         double dx = endX - x, dy = endY - y;
         double length = Math.hypot(dx, dy);
+        if (guidance.excluded(x, y, endX, endY, shoulder)) {
+            return Double.POSITIVE_INFINITY;
+        }
         if (length == 0) {
             return 0;
         }
@@ -170,7 +233,7 @@ public final class RoadPlanner {
             }
             double grade = Math.abs(current.elevation - previous.elevation) / run;
             double steep = Math.max(0, grade - gradeLimit);
-            cost += run * (1 + grade + 24 * steep * steep + current.crossSlopeCost + windingCost(sampleX, sampleY));
+            cost += run * (guidance.baseCost(sampleX, sampleY) + grade + 24 * steep * steep + current.crossSlopeCost + windingCost(sampleX, sampleY));
             previous = current;
         }
         return cost;
@@ -333,6 +396,7 @@ public final class RoadPlanner {
     private final Dimension dimension;
     private final Road.Node start, finish;
     private final Options options;
+    private final Guidance guidance;
     private final BooleanSupplier cancelled;
     private final double directDistance, directionX, directionY, amplitude, wavelength, shoulder;
     private double routeCost;

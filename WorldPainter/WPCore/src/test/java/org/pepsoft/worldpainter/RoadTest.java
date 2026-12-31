@@ -385,6 +385,42 @@ public class RoadTest {
         assertEquals(2, RoadNetworkPlanner.groups(3, List.of(second)));
     }
 
+    @Test
+    public void networkLinkGoesThroughViaPointAndAvoidsZone() {
+        addRoutingTerrain(2, (x, y) -> 64, false);
+        Node start = new Node(20, 64), finish = new Node(176, 64), via = new Node(112, 90);
+        List<Node> points = List.of(start, finish);
+        var zone = new RoadPlanner.Zone(64, 45, 98, 76);
+        var guidance = new RoadPlanner.Guidance(List.of(zone), List.of());
+        var link = new RoadNetworkPlanner.Link(0, 1, RoadNetworkPlanner.UNREACHABLE, List.of(via));
+        var routed = RoadNetworkPlanner.recalculate(dimension, points, link,
+                new RoadPlanner.Options(15, false, 5), guidance, () -> false);
+        assertTrue(routed.available());
+        List<Node> route = routed.route().points();
+        assertEquals(start, route.get(0));
+        assertEquals(finish, route.get(route.size() - 1));
+        assertTrue(route.contains(via));
+        var obstacle = new java.awt.geom.Rectangle2D.Double(64, 45, 35, 32);
+        for (int i = 1; i < route.size(); i++) {
+            Node a = route.get(i - 1), b = route.get(i);
+            assertFalse(obstacle.intersectsLine(a.x(), a.y(), b.x(), b.y()));
+        }
+    }
+
+    @Test
+    public void networkCanReuseExistingRoadWithoutAddingDuplicate() {
+        addRoutingTerrain(1, (x, y) -> 64, false);
+        Road existing = line.withNodes(List.of(new Node(8, 40), new Node(108, 40)));
+        var roads = List.of(existing);
+        var guidance = new RoadPlanner.Guidance(List.of(), roads);
+        List<RoadNetworkPlanner.Link> links = RoadNetworkPlanner.plan(dimension,
+                List.of(new Node(20, 40), new Node(92, 40)), new RoadPlanner.Options(15, false, 3),
+                guidance, () -> false, count -> {});
+        assertEquals(1, links.size());
+        assertTrue(links.get(0).route().cost() < 72);
+        assertEquals(roads, RoadNetworkPlanner.assemble(links, existing.defaultStyle(), false, null, roads, true));
+    }
+
     private void addRoutingTerrain(int tileCount, java.util.function.IntBinaryOperator height, boolean waterBarrier) {
         for (int tileX = 0; tileX < tileCount; tileX++) {
             Tile tile = new Tile(tileX, 0, -64, 320);

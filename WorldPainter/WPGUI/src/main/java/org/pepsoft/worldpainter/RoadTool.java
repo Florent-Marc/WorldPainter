@@ -461,11 +461,10 @@ final class RoadTool extends AbstractOperation {
                 new RoadPlanner.Options(preferredGrade, avoidLongStraights, totalWidth));
     }
 
-    private void addNetwork(List<Road> network) {
-        List<Road> edited = new ArrayList<>(roads());
-        edited.addAll(network);
+    private void addNetwork(List<Road> edited) {
+        int last = edited.size() > roads().size() ? edited.size() - 1 : selected;
         mode.setSelectedItem(EDIT_ROAD);
-        commit(edited, edited.size() - 1, 0);
+        commit(edited, last, last >= 0 ? 0 : -1);
     }
 
     private void clearAutomaticRoute() {
@@ -800,7 +799,7 @@ final class RoadTool extends AbstractOperation {
                 return;
             }
             if (mode.getSelectedItem() == AUTO_NETWORK) {
-                networkEditor.click(position(e), left);
+                networkEditor.press(position(e), left);
                 return;
             }
             if (mode.getSelectedItem() == AUTO_ROUTE) {
@@ -884,6 +883,10 @@ final class RoadTool extends AbstractOperation {
         }
 
         @Override public void mouseDragged(MouseEvent e) {
+            if (mode.getSelectedItem() == AUTO_NETWORK) {
+                networkEditor.drag(position(e));
+                return;
+            }
             if (dragging >= 0) {
                 Road road = roads().get(selected);
                 Node at = position(e);
@@ -899,6 +902,12 @@ final class RoadTool extends AbstractOperation {
         }
 
         @Override public void mouseReleased(MouseEvent e) {
+            if (mode.getSelectedItem() == AUTO_NETWORK) {
+                if (SwingUtilities.isLeftMouseButton(e)) {
+                    networkEditor.release(position(e));
+                }
+                return;
+            }
             if (dragging >= 0 && SwingUtilities.isLeftMouseButton(e)) {
                 if (preview != null) {
                     commit(Road.replaceLinked(roads(), selected, preview), selected, dragging);

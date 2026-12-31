@@ -56,3 +56,11 @@ Roads are saved per dimension in the world file. The editor previews the plan vi
 - Choose **Auto network…**, then click the map to place 2–16 numbered waypoints. Right-click a waypoint to remove it. Select **Preview** to search with the same terrain and grade settings as automatic routes.
 - Only the links needed to connect the waypoints are proposed when a dry connection exists. The search compares terrain costs between candidate pairs. It can reuse a common approach and create an editable junction where a branch leaves it. Unreachable waypoints remain in separate groups.
 - Click a proposed link to disable or restore it, or use **Links…** to select links by waypoint number. Teal shows the retained roads and dashed amber shows disabled links. **Apply** adds the retained network as one undoable edit. Its roads and shared junctions can be edited after saving and reopening.
+
+You can refine a network before clicking **Apply**.
+
+- In **Points and links**, drag a numbered point to recalculate just the links attached to it. Other links keep their alignment and enabled state.
+- In **Add link**, click two waypoint numbers to request an extra connection or restore a disabled one.
+- In **Via points**, click a link and then add up to eight mandatory points in order, from its lower waypoint number to its higher one. Right-click to clear the selected link's via points.
+- In **Avoid area**, drag a rectangle to keep the road corridor out of it. Right-click inside to remove it. Unreachable links are shown in red and excluded from export.
+- **Reuse existing roads** favours compatible surface roads and can reuse a matching approach or a whole matching link. Compatibility requires the same road type and sufficient width. A matching existing road keeps its style.
