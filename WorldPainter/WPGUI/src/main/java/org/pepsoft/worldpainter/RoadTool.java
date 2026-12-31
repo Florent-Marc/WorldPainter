@@ -19,13 +19,25 @@ final class RoadTool extends AbstractOperation {
         super("Roads", "Click to add points, drag to move, right-click to remove", "roads");
         setView(view);
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
-        JPanel sizes = new JPanel(new BorderLayout(4, 0));
-        sizes.add(new JLabel("Width"), BorderLayout.WEST);
-        sizes.add(width, BorderLayout.CENTER);
-        sizes.add(new JLabel("blocks"), BorderLayout.EAST);
-        panel.add(sizes);
-        panel.add(surface);
+        JComboBox<String> presets = new JComboBox<>(new String[] {
+                "Apply preset…", "Village street", "Two-lane road", "Country road"
+        });
+        presets.addActionListener(e -> {
+            int preset = presets.getSelectedIndex();
+            if (preset > 0) {
+                applyPreset(preset);
+                presets.setSelectedIndex(0);
+            }
+        });
+        panel.add(presets);
+        panel.add(setting("Width", width));
+        panel.add(setting("Surface", surface));
+        panel.add(setting("Edge", edge));
         panel.add(curved);
+        panel.add(markings);
+        panel.add(smooth);
+        markings.setToolTipText("Add a dashed centre line");
+        smooth.setToolTipText("Smooth the roadbed along the route when exporting");
         JPanel actions = new JPanel(new GridLayout(1, 2, 2, 0));
         JButton start = new JButton("New");
         start.setToolTipText("Finish this road and start another");
@@ -42,8 +54,51 @@ final class RoadTool extends AbstractOperation {
         curved.setToolTipText("Smooth bends through three or more points");
         width.addChangeListener(e -> updateStyle());
         surface.addActionListener(e -> updateStyle());
+        edge.addActionListener(e -> updateStyle());
         curved.addActionListener(e -> updateStyle());
+        markings.addActionListener(e -> updateStyle());
+        smooth.addActionListener(e -> updateStyle());
         view.addPropertyChangeListener("dimension", e -> select(-1));
+    }
+
+    private static JPanel setting(String label, JComponent control) {
+        JPanel row = new JPanel(new BorderLayout(4, 0));
+        JLabel name = new JLabel(label);
+        name.setLabelFor(control);
+        row.add(name, BorderLayout.WEST);
+        row.add(control, BorderLayout.CENTER);
+        return row;
+    }
+
+    private void applyPreset(int preset) {
+        updating = true;
+        try {
+            switch (preset) {
+                case 1 -> {
+                    width.setValue(9);
+                    surface.setSelectedItem(Terrain.SANDSTONE);
+                    edge.setSelectedItem(Terrain.ANDESITE);
+                    markings.setSelected(false);
+                }
+                case 2 -> {
+                    width.setValue(11);
+                    surface.setSelectedItem(Terrain.GREY_STAINED_CLAY);
+                    edge.setSelectedItem(Terrain.DIORITE);
+                    markings.setSelected(true);
+                }
+                case 3 -> {
+                    width.setValue(7);
+                    surface.setSelectedItem(Terrain.GREY_STAINED_CLAY);
+                    edge.setSelectedItem(Terrain.GRAVEL);
+                    markings.setSelected(false);
+                }
+                default -> throw new IllegalArgumentException("Unknown road preset");
+            }
+            smooth.setSelected(true);
+        } finally {
+            updating = false;
+        }
+        updateStyle();
     }
 
     @Override public JPanel getOptionsPanel() { return panel; }
@@ -86,6 +141,9 @@ final class RoadTool extends AbstractOperation {
                 width.setValue(road.width());
                 surface.setSelectedItem(road.surface());
                 curved.setSelected(road.curved());
+                edge.setSelectedItem(road.edge() != null ? road.edge() : NO_EDGE);
+                markings.setSelected(road.markings());
+                smooth.setSelected(road.smooth());
             } finally {
                 updating = false;
             }
@@ -93,7 +151,8 @@ final class RoadTool extends AbstractOperation {
     }
 
     private Road styled(List<Node> points) {
-        return new Road(points, (Integer) width.getValue(), (Terrain) surface.getSelectedItem(), curved.isSelected());
+        return new Road(points, (Integer) width.getValue(), (Terrain) surface.getSelectedItem(), curved.isSelected(), edge.getSelectedItem() instanceof Terrain terrain ? terrain : null,
+                markings.isSelected(), smooth.isSelected());
     }
 
     private void updateStyle() {
@@ -207,20 +266,30 @@ final class RoadTool extends AbstractOperation {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             for (int i = 0; i < roads.size(); i++) {
                 Road road = i == selected && preview != null ? preview : roads.get(i);
-                g.setColor(switch (road.surface()) {
-                    case GRAVEL -> new Color(0x9a908d);
-                    case GRASS_PATH -> new Color(0xb3945c);
-                    default -> new Color(0x686b70);
-                });
-                g.setStroke(road.stroke());
-                g.draw(road.path());
+                Road.Footprint footprint = road.footprint();
+                if (footprint.outer() != footprint.inner()) {
+                    g.setColor(terrainColour(road.edge()));
+                    g.fill(footprint.outer());
+                }
+                g.setColor(terrainColour(road.surface()));
+                g.fill(footprint.inner());
+                if (footprint.centre() != null) {
+                    Graphics2D markingGraphics = (Graphics2D) g.create();
+                    try {
+                        markingGraphics.clip(footprint.inner());
+                        markingGraphics.setColor(terrainColour(Road.MARKING_TERRAIN));
+                        markingGraphics.fill(footprint.centre());
+                    } finally {
+                        markingGraphics.dispose();
+                    }
+                }
             }
             if (isActive()) {
                 g.setStroke(new BasicStroke(1.5f / scale));
                 double radius = 5 / scale;
                 for (int i = 0; i < roads.size(); i++) {
                     Road road = i == selected && preview != null ? preview : roads.get(i);
-                    if (i == selected) {
+                    if (i == selected && !road.markings()) {
                         g.setColor(new Color(0xffbf47));
                         g.draw(road.path());
                     }
@@ -238,9 +307,30 @@ final class RoadTool extends AbstractOperation {
         }
     }
 
+    private static Color terrainColour(Terrain terrain) {
+        return switch (terrain) {
+            case GRAVEL -> new Color(0x9a908d);
+            case GRASS_PATH -> new Color(0xb3945c);
+            case SANDSTONE -> new Color(0xdac99b);
+            case ANDESITE -> new Color(0x8c8e8d);
+            case DIORITE -> new Color(0xe4e3df);
+            case GREY_STAINED_CLAY -> new Color(0x403a37);
+            default -> new Color(0x686b70);
+        };
+    }
+
+    private static final String NO_EDGE = "None";
+
     private final JPanel panel = new JPanel();
     private final JSpinner width = new JSpinner(new SpinnerNumberModel(5, 1, 64, 1));
-    private final JComboBox<Terrain> surface = new JComboBox<>(new Terrain[] {Terrain.COBBLESTONE, Terrain.GRAVEL, Terrain.GRASS_PATH});
+    private final JComboBox<Terrain> surface = new JComboBox<>(new Terrain[] {
+            Terrain.COBBLESTONE, Terrain.GRAVEL, Terrain.GRASS_PATH, Terrain.SANDSTONE, Terrain.ANDESITE, Terrain.GREY_STAINED_CLAY
+    });
+    private final JComboBox<Object> edge = new JComboBox<>(new Object[] {
+            NO_EDGE, Terrain.ANDESITE, Terrain.DIORITE, Terrain.GRAVEL, Terrain.COBBLESTONE, Terrain.SANDSTONE
+    });
+    private final JCheckBox markings = new JCheckBox("Dashed centre line");
+    private final JCheckBox smooth = new JCheckBox("Smooth roadbed");
     private final JCheckBox curved = new JCheckBox("Curved");
     private final JButton remove = new JButton("Delete");
     private int selected = -1, dragging = -1;

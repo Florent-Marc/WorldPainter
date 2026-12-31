@@ -38,20 +38,48 @@ public class RoadTest {
     }
 
     @Test
+    public void styledRoadExportsMarkingsAndLevelsRoadbed() {
+        Tile tile = new Tile(0, 0, -64, 320);
+        for (int x = 0; x < Constants.TILE_SIZE; x++) {
+            for (int y = 0; y < Constants.TILE_SIZE; y++) {
+                tile.setHeight(x, y, (x == 28 && y == 32) ? 80 : 64 + (y - 32) * 0.125f);
+            }
+        }
+        dimension.addTile(tile);
+        Road road = new Road(List.of(new Node(8, 32), new Node(64, 32)), 11,
+                Terrain.GREY_STAINED_CLAY, false, Terrain.DIORITE, true, true);
+        dimension.setAttribute(ROADS, List.of(road), true);
+        dimension.registerUndoManager(new UndoManager());
+        dimension.rememberChanges();
+
+        Road.applyForExport(dimension, null);
+
+        assertSame(Terrain.DIORITE, dimension.getTerrainAt(9, 32));
+        assertSame(Terrain.GREY_STAINED_CLAY, dimension.getTerrainAt(12, 32));
+        assertSame(Terrain.GREY_STAINED_CLAY, dimension.getTerrainAt(12, 36));
+        assertSame(Terrain.DIORITE, dimension.getTerrainAt(12, 37));
+        assertEquals(64.75f, dimension.getHeightAt(28, 38), 0);
+        assertTrue(dimension.getHeightAt(28, 32) < 70);
+        assertEquals(dimension.getHeightAt(28, 32), dimension.getHeightAt(28, 37), 0);
+        assertTrue(dimension.undoChanges());
+        assertEquals(80f, dimension.getHeightAt(28, 32), 0);
+    }
+
+    @Test
     public void editUndoRedoAndSave() throws Exception {
         UndoManager history = new UndoManager();
         dimension.registerUndoManager(history);
         dimension.armSavePoint();
         dimension.setAttribute(ROADS, List.of(line), true);
         dimension.armSavePoint();
-        Road bend = new Road(List.of(new Node(0, 0), new Node(10, 10), new Node(20, 0)), 1, Terrain.GRAVEL, true);
+        Road bend = new Road(List.of(new Node(0, 0), new Node(10, 10), new Node(20, 0)), 5, Terrain.GRAVEL, true, Terrain.ANDESITE, true, true);
         dimension.setAttribute(ROADS, List.of(bend), true);
         assertTrue(history.undo());
         assertEquals(List.of(line), dimension.getAttribute(ROADS));
         assertTrue(history.redo());
         assertEquals(List.of(bend), dimension.getAttribute(ROADS));
         assertTrue(bend.stroke().createStrokedShape(bend.path()).contains(10.5, 10.5));
-        assertFalse(bend.stroke().createStrokedShape(bend.path()).contains(5.5, 5.5));
+        assertFalse(new java.awt.BasicStroke(1).createStrokedShape(bend.path()).contains(5.5, 5.5));
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (ObjectOutputStream stream = new ObjectOutputStream(out)) {
             stream.writeObject(dimension.getWorld());
