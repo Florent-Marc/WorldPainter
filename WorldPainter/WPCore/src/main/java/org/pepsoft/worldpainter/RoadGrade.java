@@ -9,7 +9,7 @@ import java.util.List;
 public final class RoadGrade {
     public RoadGrade(Dimension dimension, Road road) {
         List<Sample> samples = new ArrayList<>();
-        int[] anchors = new int[road.nodes().size()];
+        int[] anchors = new int[road.segmentCount() + 1];
         Road.Node start = road.nodes().get(0);
         samples.add(sample(dimension, start.x() + 0.5, start.y() + 0.5, 0));
         for (int i = 1; i < anchors.length; i++) {
@@ -22,7 +22,7 @@ public final class RoadGrade {
         }
         int previous = -1;
         for (int i = 0; i < anchors.length; i++) {
-            Road.Node node = road.nodes().get(i);
+            Road.Node node = road.nodeAt(i);
             int index = anchors[i];
             double target = node.elevation() != null ? node.elevation()
                     : node.junction() != null && samples.get(index).height != -Float.MAX_VALUE
@@ -41,6 +41,12 @@ public final class RoadGrade {
         }
         if (previous >= 0 && previous < heights.length - 1) {
             interpolate(samples, heights, previous, heights.length - 1, heights[previous], heights[heights.length - 1]);
+        }
+        if (road.loop() && anchors.length > 1) {
+            double startHeight = heights[0], endHeight = heights[heights.length - 1];
+            if (Double.isFinite(startHeight) && Double.isFinite(endHeight)) {
+                heights[0] = heights[heights.length - 1] = (startHeight + endHeight) / 2;
+            }
         }
         for (int i = 0; i < heights.length; i++) {
             Sample sample = samples.get(i);
@@ -124,6 +130,10 @@ public final class RoadGrade {
             }
         }
         return nearby;
+    }
+
+    Projection project(double x, double y) {
+        return project(segments, x, y);
     }
 
     static Projection project(List<Segment> segments, double x, double y) {

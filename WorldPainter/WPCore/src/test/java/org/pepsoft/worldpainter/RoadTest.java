@@ -99,6 +99,43 @@ public class RoadTest {
     }
 
     @Test
+    public void exportsRoadDetailsAndKeepsRoundaboutIsland() {
+        dimension.addTile(new Tile(0, 0, -64, 320));
+        Terrain original = dimension.getTerrainAt(62, 94);
+        List<RoadDetail> details = List.of(
+                new RoadDetail(RoadDetail.Kind.CROSSWALK, 12.0 / 84, 1, 8),
+                new RoadDetail(RoadDetail.Kind.STOP, 24.0 / 84, 1, 4),
+                new RoadDetail(RoadDetail.Kind.ARROW, 36.0 / 84, 1, 1),
+                new RoadDetail(RoadDetail.Kind.PARKING, 52.0 / 84, 1, 3),
+                new RoadDetail(RoadDetail.Kind.ENTRANCE, 72.0 / 84, -1, 5));
+        Road street = new Road(List.of(new Node(12, 40).withDetails(details), new Node(96, 40)),
+                9, Terrain.GREY_STAINED_CLAY, false, Terrain.ANDESITE, false, false);
+        Road ring = Road.roundabout(62, 94, 12, street.defaultStyle(), false, false);
+        dimension.setAttribute(ROADS, List.of(street, ring), true);
+        dimension.registerUndoManager(new UndoManager());
+        dimension.rememberChanges();
+
+        Road.applyForExport(dimension, null);
+
+        assertSame(Road.MARKING_TERRAIN, dimension.getTerrainAt(24, 37));
+        assertSame(Road.MARKING_TERRAIN, dimension.getTerrainAt(36, 41));
+        assertSame(Road.MARKING_TERRAIN, dimension.getTerrainAt(48, 42));
+        assertSame(Terrain.GREY_STAINED_CLAY, dimension.getTerrainAt(64, 47));
+        assertSame(Road.MARKING_TERRAIN, dimension.getTerrainAt(62, 47));
+        assertSame(Terrain.GREY_STAINED_CLAY, dimension.getTerrainAt(84, 36));
+        assertSame(Terrain.GREY_STAINED_CLAY, dimension.getTerrainAt(84, 31));
+        assertSame(Terrain.ANDESITE, dimension.getTerrainAt(92, 36));
+        assertSame(Terrain.GREY_STAINED_CLAY, dimension.getTerrainAt(74, 94));
+        assertSame(Terrain.GREY_STAINED_CLAY, dimension.getTerrainAt(73, 92));
+        assertSame(original, dimension.getTerrainAt(62, 94));
+        assertTrue(dimension.undoChanges());
+        assertSame(original, dimension.getTerrainAt(74, 94));
+
+        Road moved = street.withNodes(List.of(street.nodes().get(0).at(12, 50), street.nodes().get(1).at(96, 50)));
+        assertEquals(50.5, moved.detailGeometry().get(0).anchor().y, 0.0001);
+    }
+
+    @Test
     public void editUndoRedoAndSave() throws Exception {
         UndoManager history = new UndoManager();
         dimension.registerUndoManager(history);
@@ -106,7 +143,8 @@ public class RoadTest {
         dimension.setAttribute(ROADS, List.of(line), true);
         dimension.armSavePoint();
         Road bend = new Road(List.of(new Node(0, 0), new Node(10, 10, 70, java.util.UUID.randomUUID(),
-                new Road.Style(9, Terrain.SANDSTONE, Terrain.ANDESITE, false, 3)),
+                new Road.Style(9, Terrain.SANDSTONE, Terrain.ANDESITE, false, 3),
+                List.of(new RoadDetail(RoadDetail.Kind.STOP, 0.5, 1, 3))),
                 new Node(20, 0)), 5, Terrain.GRAVEL, true, Terrain.ANDESITE, true, true);
         dimension.setAttribute(ROADS, List.of(bend), true);
         assertTrue(history.undo());

@@ -19,11 +19,11 @@ import static org.pepsoft.worldpainter.Constants.TILE_SIZE;
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE_BITS;
 
 /** Editable centreline in block coordinates. Replacing a road is one undoable edit. */
-public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth) implements Serializable, Immutable {
+public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop) implements Serializable, Immutable {
     public Road {
         nodes = List.copyOf(nodes);
         edgeWidth = edgeWidth == 0 ? 1 : edgeWidth;
-        if (nodes.isEmpty() || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8) {
+        if (nodes.size() < (loop ? 3 : 1) || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8) {
             throw new IllegalArgumentException("Invalid road");
         }
     }
@@ -36,14 +36,48 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         this(nodes, width, surface, curved, edge, markings, smooth, false, 1);
     }
 
+    public Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings,
+                boolean smooth, boolean slopes, int edgeWidth) {
+        this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, false);
+    }
+
+    public static Road roundabout(int x, int y, int radius, Style style, boolean smooth, boolean slopes) {
+        List<Node> points = new ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            double angle = i * Math.PI / 8;
+            points.add(new Node(x + (int) Math.round(radius * Math.cos(angle)), y + (int) Math.round(radius * Math.sin(angle))));
+        }
+        return new Road(points, style.width, style.surface, true, style.edge, false, smooth, slopes, style.edgeWidth, true);
+    }
+
+    public int segmentCount() {
+        return loop ? nodes.size() : nodes.size() - 1;
+    }
+
+    public Node nodeAt(int index) {
+        return nodes.get(loop ? Math.floorMod(index, nodes.size()) : Math.max(0, Math.min(nodes.size() - 1, index)));
+    }
+
     /** A point can pin the elevation, link to other roads, and style its outgoing segment. */
-    public record Node(int x, int y, Integer elevation, UUID junction, Style style) implements Serializable {
+    public record Node(int x, int y, Integer elevation, UUID junction, Style style, List<RoadDetail> details) implements Serializable {
+        public Node {
+            details = details == null ? List.of() : List.copyOf(details);
+        }
+
+        public Node(int x, int y, Integer elevation, UUID junction, Style style) {
+            this(x, y, elevation, junction, style, List.of());
+        }
+
+        public Node withDetails(List<RoadDetail> details) {
+            return new Node(x, y, elevation, junction, style, details);
+        }
+
         public Node(int x, int y) {
             this(x, y, null, null, null);
         }
 
         public Node at(int x, int y) {
-            return new Node(x, y, elevation, junction, style);
+            return new Node(x, y, elevation, junction, style, details);
         }
     }
 
@@ -60,28 +94,31 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     }
 
     public Road withNodes(List<Node> points) {
-        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth);
+        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop);
     }
 
     public Path2D.Double path() {
-        return path(0, nodes.size() - 1);
+        return path(0, segmentCount());
     }
 
     public Path2D.Double path(int first, int last) {
         Path2D.Double path = new Path2D.Double();
         path.moveTo(nodes.get(first).x + 0.5, nodes.get(first).y + 0.5);
         for (int i = first + 1; i <= last; i++) {
-            Node a = nodes.get(i - 1), b = nodes.get(i);
+            Node a = nodeAt(i - 1), b = nodeAt(i);
             if (curved && nodes.size() > 2) {
                 // Catmull-Rom converted to cubic Bezier segments through the handles.
-                Node prev = nodes.get(Math.max(0, i - 2));
-                Node next = nodes.get(Math.min(nodes.size() - 1, i + 1));
+                Node prev = nodeAt(i - 2);
+                Node next = nodeAt(i + 1);
                 path.curveTo(a.x + 0.5 + (b.x - prev.x) / 6.0, a.y + 0.5 + (b.y - prev.y) / 6.0,
                         b.x + 0.5 - (next.x - a.x) / 6.0, b.y + 0.5 - (next.y - a.y) / 6.0,
                         b.x + 0.5, b.y + 0.5);
             } else {
                 path.lineTo(b.x + 0.5, b.y + 0.5);
             }
+        }
+        if (loop && first == 0 && last == segmentCount()) {
+            path.closePath();
         }
         return path;
     }
@@ -93,10 +130,10 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     public List<Section> sections() {
         List<Section> sections = new ArrayList<>();
         int first = 0;
-        while (first < nodes.size() - 1) {
+        while (first < segmentCount()) {
             Style style = styleAt(first);
             int last = first + 1;
-            while (last < nodes.size() - 1 && style.equals(styleAt(last))) {
+            while (last < segmentCount() && style.equals(styleAt(last))) {
                 last++;
             }
             Path2D path = path(first, last);
@@ -109,6 +146,26 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
             first = last;
         }
         return sections;
+    }
+
+    public List<RoadDetail.Geometry> detailGeometry() {
+        List<RoadDetail.Geometry> result = new ArrayList<>();
+        if (nodes.stream().noneMatch(node -> !node.details.isEmpty())) {
+            return result;
+        }
+        Area carriageway = new Area();
+        for (Section section : sections()) {
+            carriageway.add(new Area(section.inner));
+        }
+        for (int i = 0; i < segmentCount(); i++) {
+            if (!nodes.get(i).details.isEmpty()) {
+                RoadDetail.Alignment alignment = new RoadDetail.Alignment(path(i, i + 1));
+                for (RoadDetail detail : nodes.get(i).details) {
+                    result.add(detail.geometry(alignment, styleAt(i)).clipMarkings(carriageway));
+                }
+            }
+        }
+        return result;
     }
 
     public Style styleAt(int index) {
@@ -177,6 +234,49 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         for (int i = 0; i < roads.size(); i++) {
             for (Section section : sections.get(i)) {
                 applySection(dimension, tiles, section, crossings.get(i), profiles.get(i), null);
+            }
+        }
+        // Draw markings and paved pull-outs on top of the carriageway.
+        for (int i = 0; i < roads.size(); i++) {
+            for (RoadDetail.Geometry detail : roads.get(i).detailGeometry()) {
+                applyDetail(dimension, tiles, detail, profiles.get(i));
+            }
+        }
+    }
+
+    private static void applyDetail(Dimension dimension, Set<Point> tiles, RoadDetail.Geometry detail, RoadGrade grade) {
+        Shape pavement = detail.pavement(), markings = detail.markings();
+        Rectangle bounds = pavement != null ? pavement.getBounds() : markings.getBounds();
+        RoadGrade.Projection projection = grade != null && pavement != null
+                ? grade.project(detail.anchor().x, detail.anchor().y) : null;
+        float elevation = projection != null ? (float) projection.height()
+                : dimension.getHeightAt((int) Math.floor(detail.anchor().x), (int) Math.floor(detail.anchor().y));
+        for (Point coords : tiles) {
+            int x0 = coords.x << TILE_SIZE_BITS, y0 = coords.y << TILE_SIZE_BITS;
+            if (!bounds.intersects(x0, y0, TILE_SIZE, TILE_SIZE)) {
+                continue;
+            }
+            Tile tile = dimension.getTileForEditing(coords);
+            if (tile == null) {
+                continue;
+            }
+            tile.inhibitEvents();
+            try {
+                for (int y = Math.max(y0, bounds.y); y < Math.min(y0 + TILE_SIZE, bounds.y + bounds.height); y++) {
+                    for (int x = Math.max(x0, bounds.x); x < Math.min(x0 + TILE_SIZE, bounds.x + bounds.width); x++) {
+                        double px = x + 0.5, py = y + 0.5;
+                        boolean marked = markings.contains(px, py);
+                        boolean paved = pavement != null && pavement.contains(px, py);
+                        if (marked || paved) {
+                            tile.setTerrain(x - x0, y - y0, marked ? MARKING_TERRAIN : detail.surface());
+                            if (paved && elevation != -Float.MAX_VALUE) {
+                                tile.setHeight(x - x0, y - y0, elevation);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                tile.releaseEvents();
             }
         }
     }
