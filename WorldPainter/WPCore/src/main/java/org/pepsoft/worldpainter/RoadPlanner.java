@@ -29,7 +29,7 @@ public final class RoadPlanner {
         }
     }
 
-    public record Result(List<Road.Node> points, boolean curved) {
+    public record Result(List<Road.Node> points, boolean curved, double cost) {
         public Result {
             points = List.copyOf(points);
         }
@@ -58,7 +58,7 @@ public final class RoadPlanner {
     private Result plan() {
         checkCancelled();
         if (directDistance < 1 || !Double.isFinite(height(start.x(), start.y())) || !Double.isFinite(height(finish.x(), finish.y()))) {
-            return new Result(List.of(), false);
+            return new Result(List.of(), false, Double.POSITIVE_INFINITY);
         }
         int margin = (int) Math.max(96, Math.min(1800, directDistance * 0.32));
         Grid grid = grid(margin);
@@ -71,10 +71,10 @@ public final class RoadPlanner {
             }
         }
         if (rough.isEmpty()) {
-            return new Result(List.of(), false);
+            return new Result(List.of(), false, Double.POSITIVE_INFINITY);
         }
         List<Road.Node> points = simplify(rough, grid.step);
-        return new Result(points, points.size() > 2 && curveFits(points));
+        return new Result(points, points.size() > 2 && curveFits(points), routeCost);
     }
 
     private List<Road.Node> find(Grid grid) {
@@ -132,6 +132,7 @@ public final class RoadPlanner {
         if (end < 0) {
             return List.of();
         }
+        routeCost = endCost;
         List<Road.Node> reversed = new ArrayList<>();
         for (int cell = end; cell != -1; cell = previous[cell]) {
             reversed.add(new Road.Node(grid.x(cell % grid.columns), grid.y(cell / grid.columns)));
@@ -334,6 +335,7 @@ public final class RoadPlanner {
     private final Options options;
     private final BooleanSupplier cancelled;
     private final double directDistance, directionX, directionY, amplitude, wavelength, shoulder;
+    private double routeCost;
     private Tile lastTile;
     private int lastTileX = Integer.MIN_VALUE, lastTileY = Integer.MIN_VALUE;
 }

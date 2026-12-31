@@ -50,3 +50,9 @@ Roads are saved per dimension in the world file. The editor previews the plan vi
 - The planner favours a short route across dry terrain, avoiding missing or protected areas and penalising steep ground. It samples the route's centre and sides within a search area around the endpoints. **Avoid long straights** gives a soft preference to broad bends where terrain permits them.
 - The result is a new road with editable points and **Smooth roadbed** enabled. It uses the current road style, including motorway settings when selected. The tool uses curves when they remain close to the assessed route. It falls back to straight segments if smoothing would cut across unsuitable terrain.
 - The preferred grade is a target. Some short stretches may be steeper. Use **Profile…** to review them before export. If the search finds no dry connection, try moving the endpoints or splitting the trip into shorter parts. It does not create bridges or tunnels automatically.
+
+## Automatic road networks
+
+- Choose **Auto network…**, then click the map to place 2–16 numbered waypoints. Right-click a waypoint to remove it. Select **Preview** to search with the same terrain and grade settings as automatic routes.
+- Only the links needed to connect the waypoints are proposed when a dry connection exists. The search compares terrain costs between candidate pairs. It can reuse a common approach and create an editable junction where a branch leaves it. Unreachable waypoints remain in separate groups.
+- Click a proposed link to disable or restore it, or use **Links…** to select links by waypoint number. Teal shows the retained roads and dashed amber shows disabled links. **Apply** adds the retained network as one undoable edit. Its roads and shared junctions can be edited after saving and reopening.

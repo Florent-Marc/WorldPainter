@@ -117,6 +117,10 @@ public record RoadDetail(Kind kind, double fraction, int side, int size) impleme
             this.length = length;
         }
 
+        public double length() {
+            return length;
+        }
+
         public Frame frame(double fraction) {
             if (spans.isEmpty()) {
                 return new Frame(origin.x, origin.y, 1, 0);

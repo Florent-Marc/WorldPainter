@@ -341,6 +341,50 @@ public class RoadTest {
                 () -> RoadPlanner.plan(dimension, new Node(12, 64), new Node(108, 64), options, () -> true));
     }
 
+    @Test
+    public void automaticNetworkConnectsWaypointsWithOnlyNecessaryLinks() {
+        addRoutingTerrain(2, (x, y) -> 64, false);
+        List<Node> points = List.of(new Node(16, 25), new Node(52, 25), new Node(96, 25), new Node(96, 73));
+        var searched = new java.util.concurrent.atomic.AtomicInteger();
+        List<RoadNetworkPlanner.Link> links = RoadNetworkPlanner.plan(dimension, points,
+                new RoadPlanner.Options(15, false, 5), () -> false, searched::set);
+        assertEquals(3, links.size());
+        assertEquals(1, RoadNetworkPlanner.groups(points.size(), links));
+        assertEquals(List.of("0-1", "1-2", "2-3"),
+                links.stream().map(link -> link.from() + "-" + link.to()).toList());
+        assertTrue("No need to search the longer pairs", searched.get() < 6);
+    }
+
+    @Test
+    public void automaticNetworkKeepsSeparateGroupsAcrossWater() {
+        addRoutingTerrain(1, (x, y) -> 64, true);
+        List<Node> points = List.of(new Node(17, 26), new Node(41, 90), new Node(90, 43), new Node(104, 96));
+        List<RoadNetworkPlanner.Link> links = RoadNetworkPlanner.plan(dimension, points,
+                new RoadPlanner.Options(15, false, 5), () -> false, count -> {});
+        assertEquals(2, links.size());
+        assertEquals(2, RoadNetworkPlanner.groups(points.size(), links));
+        assertTrue(links.stream().noneMatch(link -> link.from() < 2 && link.to() >= 2));
+    }
+
+    @Test
+    public void automaticNetworkSharesApproachAndRetainsLinksAfterPreviewRemoval() {
+        Node a = new Node(8, 40), b = new Node(75, 40), c = new Node(40, 70);
+        Node branch = new Node(40, 40);
+        var first = new RoadNetworkPlanner.Link(0, 1, new RoadPlanner.Result(List.of(a, b), false, 67));
+        var second = new RoadNetworkPlanner.Link(0, 2, new RoadPlanner.Result(List.of(a, branch, c), false, 62));
+        List<Road> joined = RoadNetworkPlanner.assemble(List.of(first, second), line.defaultStyle(), false, null);
+        assertEquals(2, joined.size());
+        Node junction = joined.get(0).nodes().get(1);
+        assertNotNull(junction.junction());
+        assertEquals(junction, joined.get(1).nodes().get(0));
+        assertEquals(40, junction.x());
+        assertEquals(40, junction.y());
+        assertEquals(c, joined.get(1).nodes().get(1));
+        List<Road> retained = RoadNetworkPlanner.assemble(List.of(second), line.defaultStyle(), false, null);
+        assertEquals(List.of(a, branch, c), retained.get(0).nodes());
+        assertEquals(2, RoadNetworkPlanner.groups(3, List.of(second)));
+    }
+
     private void addRoutingTerrain(int tileCount, java.util.function.IntBinaryOperator height, boolean waterBarrier) {
         for (int tileX = 0; tileX < tileCount; tileX++) {
             Tile tile = new Tile(tileX, 0, -64, 320);
