@@ -6,16 +6,59 @@ import java.util.ArrayList;
 import java.util.List;
 
 /** A cross-level roadbed with a smoothed elevation profile along the centreline. */
-final class RoadGrade {
-    RoadGrade(Dimension dimension, Path2D path) {
+public final class RoadGrade {
+    public RoadGrade(Dimension dimension, Road road) {
         List<Sample> samples = new ArrayList<>();
+        int[] anchors = new int[road.nodes().size()];
+        Road.Node start = road.nodes().get(0);
+        samples.add(sample(dimension, start.x() + 0.5, start.y() + 0.5, 0));
+        for (int i = 1; i < anchors.length; i++) {
+            appendSamples(dimension, road.path(i - 1, i), samples);
+            anchors[i] = samples.size() - 1;
+        }
+        double[] heights = new double[samples.size()];
+        for (int i = 0; i < heights.length; i++) {
+            heights[i] = smooth(samples, i);
+        }
+        int previous = -1;
+        for (int i = 0; i < anchors.length; i++) {
+            Road.Node node = road.nodes().get(i);
+            int index = anchors[i];
+            double target = node.elevation() != null ? node.elevation()
+                    : node.junction() != null && samples.get(index).height != -Float.MAX_VALUE
+                    ? samples.get(index).height : Double.NaN;
+            if (!Double.isFinite(target)) {
+                continue;
+            }
+            target = Math.max(dimension.getMinHeight(), Math.min(dimension.getMaxHeight() - 1, target));
+            if (previous < 0 && index > 0) {
+                interpolate(samples, heights, 0, index, heights[0], target);
+            } else if (previous >= 0 && index > previous) {
+                interpolate(samples, heights, previous, index, heights[previous], target);
+            }
+            heights[index] = target;
+            previous = index;
+        }
+        if (previous >= 0 && previous < heights.length - 1) {
+            interpolate(samples, heights, previous, heights.length - 1, heights[previous], heights[heights.length - 1]);
+        }
+        for (int i = 0; i < heights.length; i++) {
+            Sample sample = samples.get(i);
+            vertices.add(new Vertex(sample.distance, sample.height == -Float.MAX_VALUE ? Double.NaN : sample.height, heights[i]));
+        }
+        for (int i = 1; i < heights.length; i++) {
+            if (Double.isFinite(heights[i - 1]) && Double.isFinite(heights[i])) {
+                segments.add(new Segment(samples.get(i - 1), samples.get(i), heights[i - 1], heights[i]));
+            }
+        }
+    }
+
+    private static void appendSamples(Dimension dimension, Path2D path, List<Sample> samples) {
         double[] coords = new double[6];
-        double x = 0, y = 0, distance = 0;
+        Sample last = samples.get(samples.size() - 1);
+        double x = last.x, y = last.y, distance = last.distance;
         for (PathIterator it = path.getPathIterator(null, 0.25); !it.isDone(); it.next()) {
-            int type = it.currentSegment(coords);
-            if (type == PathIterator.SEG_MOVETO) {
-                samples.add(sample(dimension, coords[0], coords[1], distance));
-            } else {
+            if (it.currentSegment(coords) == PathIterator.SEG_LINETO) {
                 double dx = coords[0] - x, dy = coords[1] - y;
                 double length = Math.hypot(dx, dy);
                 int divisions = (int) Math.ceil(length / 4.0);
@@ -28,16 +71,24 @@ final class RoadGrade {
             x = coords[0];
             y = coords[1];
         }
-        double[] heights = new double[samples.size()];
-        for (int i = 0; i < heights.length; i++) {
-            heights[i] = smooth(samples, i);
+    }
+
+    private static void interpolate(List<Sample> samples, double[] heights, int first, int last, double from, double to) {
+        if (!Double.isFinite(from) || !Double.isFinite(to)) {
+            return;
         }
-        for (int i = 1; i < heights.length; i++) {
-            if (Double.isFinite(heights[i - 1]) && Double.isFinite(heights[i])) {
-                segments.add(new Segment(samples.get(i - 1), samples.get(i), heights[i - 1], heights[i]));
-            }
+        double start = samples.get(first).distance;
+        double length = samples.get(last).distance - start;
+        for (int i = first; i <= last; i++) {
+            heights[i] = from + (to - from) * (samples.get(i).distance - start) / length;
         }
     }
+
+    public List<Vertex> vertices() {
+        return List.copyOf(vertices);
+    }
+
+    public record Vertex(double distance, double terrain, double road) {}
 
     private static Sample sample(Dimension dimension, double x, double y, double distance) {
         return new Sample(x, y, distance, dimension.getHeightAt((int) Math.floor(x), (int) Math.floor(y)));
@@ -75,9 +126,9 @@ final class RoadGrade {
         return nearby;
     }
 
-    static float heightAt(List<Segment> segments, double x, double y, float fallback) {
+    static Projection project(List<Segment> segments, double x, double y) {
         double best = Double.POSITIVE_INFINITY;
-        float result = fallback;
+        double height = 0;
         for (Segment s : segments) {
             double dx = s.b.x - s.a.x, dy = s.b.y - s.a.y;
             double offsetX = x - s.a.x, offsetY = y - s.a.y;
@@ -86,16 +137,19 @@ final class RoadGrade {
             double distance = px * px + py * py;
             if (distance < best) {
                 best = distance;
-                result = (float) (s.startHeight + t * (s.endHeight - s.startHeight));
+                height = s.startHeight + t * (s.endHeight - s.startHeight);
             }
         }
-        return result;
+        return Double.isFinite(best) ? new Projection(Math.sqrt(best), height) : null;
     }
+
+    record Projection(double distance, double height) {}
 
     private record Sample(double x, double y, double distance, float height) {}
 
     record Segment(Sample a, Sample b, double startHeight, double endHeight) {}
 
+    private final List<Vertex> vertices = new ArrayList<>();
     private final List<Segment> segments = new ArrayList<>();
     private static final double RADIUS = 16;
 }

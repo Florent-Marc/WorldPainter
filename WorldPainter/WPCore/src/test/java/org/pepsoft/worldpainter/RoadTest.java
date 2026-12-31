@@ -66,13 +66,48 @@ public class RoadTest {
     }
 
     @Test
+    public void gradesJoinAtPinnedJunctionAndKeepsSegmentStyles() {
+        Tile tile = new Tile(0, 0, -64, 320);
+        for (int x = 0; x < Constants.TILE_SIZE; x++) {
+            for (int y = 0; y < Constants.TILE_SIZE; y++) {
+                tile.setHeight(x, y, 64);
+            }
+        }
+        dimension.addTile(tile);
+        java.util.UUID junction = java.util.UUID.randomUUID();
+        Node join = new Node(40, 40, 72, junction, new Road.Style(7, Terrain.SANDSTONE, Terrain.ANDESITE, false, 2));
+        Road main = new Road(List.of(new Node(8, 40, 68, null, null), join, new Node(72, 40, 76, null, null)),
+                9, Terrain.GREY_STAINED_CLAY, false, Terrain.DIORITE, true, true, true, 1);
+        Road side = new Road(List.of(new Node(40, 10, 68, null, null), new Node(40, 40, 72, junction, null)),
+                7, Terrain.COBBLESTONE, false, Terrain.DIORITE, true, true);
+        dimension.setAttribute(ROADS, List.of(main, side), true);
+        dimension.registerUndoManager(new UndoManager());
+        dimension.rememberChanges();
+
+        Road.applyForExport(dimension, null);
+
+        assertEquals(72, dimension.getHeightAt(40, 40), 0);
+        assertEquals(74, dimension.getHeightAt(56, 40), 0);
+        assertSame(Terrain.SANDSTONE, dimension.getTerrainAt(56, 40));
+        assertSame(Terrain.ANDESITE, dimension.getTerrainAt(56, 42));
+        assertSame(Terrain.COBBLESTONE, dimension.getTerrainAt(40, 38));
+        assertSame(Terrain.DIORITE, dimension.getTerrainAt(9, 40));
+        assertTrue(dimension.getHeightAt(56, 45) > 64);
+        assertEquals(64, dimension.getHeightAt(56, 49), 0);
+        assertTrue(dimension.undoChanges());
+        assertEquals(64, dimension.getHeightAt(40, 40), 0);
+    }
+
+    @Test
     public void editUndoRedoAndSave() throws Exception {
         UndoManager history = new UndoManager();
         dimension.registerUndoManager(history);
         dimension.armSavePoint();
         dimension.setAttribute(ROADS, List.of(line), true);
         dimension.armSavePoint();
-        Road bend = new Road(List.of(new Node(0, 0), new Node(10, 10), new Node(20, 0)), 5, Terrain.GRAVEL, true, Terrain.ANDESITE, true, true);
+        Road bend = new Road(List.of(new Node(0, 0), new Node(10, 10, 70, java.util.UUID.randomUUID(),
+                new Road.Style(9, Terrain.SANDSTONE, Terrain.ANDESITE, false, 3)),
+                new Node(20, 0)), 5, Terrain.GRAVEL, true, Terrain.ANDESITE, true, true);
         dimension.setAttribute(ROADS, List.of(bend), true);
         assertTrue(history.undo());
         assertEquals(List.of(line), dimension.getAttribute(ROADS));
