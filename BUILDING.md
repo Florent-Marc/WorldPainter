@@ -120,9 +120,12 @@ from Swing. It does not import Java `.world` projects.
 The desktop now uses the separate `native/terrain-core` crate for height
 storage, PNG heightmaps and brush history. This crate has no UI dependency.
 
-- Use **New…** to create a flat terrain. Set its width and depth (1–2048
+- Use **New…** to create a flat or hilly terrain. Set its width and depth (1–2048
   blocks each), ground elevation, and optional water level. Water fills the
-  terrain only below that level. Save the new terrain as a `.wpt` project.
+  terrain only below that level. In **Hills** mode, the seed reproduces the
+  relief, amplitude bounds the elevation offset from the base, and scale
+  controls the spacing of the hills. Save the generated terrain as a
+  `.wpt` project.
 - **Open…** with a PNG path accepts grayscale or colour PNGs up to 2048 × 2048.
   Eight-bit grayscale values map directly to heights 0–255. Sixteen-bit
   values span Y −64 to 320 and preserve all sample values on round-trip.

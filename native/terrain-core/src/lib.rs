@@ -5,8 +5,10 @@ use std::path::Path;
 
 use image::{DynamicImage, ImageBuffer, ImageFormat, ImageReader, Luma};
 
+mod hills;
 mod minecraft;
 mod minecraft_import;
+pub use hills::HillSettings;
 pub use minecraft_import::ChunkArea;
 pub const MIN_HEIGHT: f32 = -64.0;
 pub const MAX_HEIGHT: f32 = 320.0;

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
-    Biome, BrushFalloff, BrushShape, ChunkArea, Material, Terrain, MAX_HEIGHT, MAX_SIDE,
-    MIN_HEIGHT, TILE_SIZE,
+    Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, Terrain, MAX_HEIGHT,
+    MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -139,6 +139,8 @@ struct NewTerrain {
     width: u32,
     depth: u32,
     height: i16,
+    hilly: bool,
+    hills: HillSettings,
     water: bool,
     water_level: i16,
 }
@@ -149,6 +151,8 @@ impl Default for NewTerrain {
             width: 512,
             depth: 512,
             height: 64,
+            hilly: false,
+            hills: HillSettings::default(),
             water: false,
             water_level: 63,
         }
@@ -157,8 +161,15 @@ impl Default for NewTerrain {
 
 impl NewTerrain {
     fn build(&self) -> Option<Terrain> {
-        let ground = |_, _| f32::from(self.height);
-        if self.water && self.water_level > self.height {
+        let ground = |x, z| {
+            let offset = if self.hilly {
+                self.hills.offset(x, z)
+            } else {
+                0.0
+            };
+            (f32::from(self.height) + offset).clamp(MIN_HEIGHT, MAX_HEIGHT)
+        };
+        if self.water && (self.hilly || self.water_level > self.height) {
             Terrain::from_fn_with_water(self.width, self.depth, self.water_level, ground)
         } else {
             Terrain::from_fn(self.width, self.depth, ground)
@@ -484,7 +495,7 @@ impl Desktop {
             return;
         };
         let response = egui::Modal::new(egui::Id::new("new-terrain")).show(ctx, |ui| {
-            ui.heading("New flat terrain");
+            ui.heading("New terrain");
             egui::Grid::new("new-terrain-options").show(ui, |ui| {
                 for (label, value) in [
                     ("Width (blocks)", &mut options.width),
@@ -495,6 +506,28 @@ impl Desktop {
                     ui.end_row();
                 }
                 let levels = MIN_HEIGHT as i16..=MAX_HEIGHT as i16;
+                ui.label("Relief");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut options.hilly, false, "Flat");
+                    ui.selectable_value(&mut options.hilly, true, "Hills");
+                });
+                ui.end_row();
+                if options.hilly {
+                    ui.label("Seed");
+                    ui.add(egui::DragValue::new(&mut options.hills.seed));
+                    ui.end_row();
+                    ui.label("Amplitude (blocks)");
+                    ui.add(
+                        egui::DragValue::new(&mut options.hills.amplitude)
+                            .range(HillSettings::AMPLITUDE),
+                    );
+                    ui.end_row();
+                    ui.label("Scale (blocks)");
+                    ui.add(
+                        egui::DragValue::new(&mut options.hills.scale).range(HillSettings::SCALE),
+                    );
+                    ui.end_row();
+                }
                 ui.label("Ground Y");
                 ui.add(egui::DragValue::new(&mut options.height).range(levels.clone()));
                 ui.end_row();
@@ -518,7 +551,7 @@ impl Desktop {
         if response.inner {
             if let Some(terrain) = options.build() {
                 self.world_status = Some(format!(
-                    "Created flat terrain ({} × {} blocks).",
+                    "Created terrain ({} × {} blocks).",
                     terrain.width(),
                     terrain.depth()
                 ));
@@ -861,6 +894,7 @@ mod tests {
             height: 55,
             water: true,
             water_level: 63,
+            ..NewTerrain::default()
         };
         let terrain = options.build().unwrap();
         assert_eq!((terrain.width(), terrain.depth()), (129, 33));
@@ -875,6 +909,35 @@ mod tests {
         assert_eq!(options.build().unwrap().water_level(128, 32), None);
         options.width = MAX_SIDE + 1;
         assert!(options.build().is_none());
+    }
+
+    #[test]
+    fn new_hills_fill_valleys_below_the_water_level() {
+        let options = NewTerrain {
+            width: 256,
+            depth: 256,
+            hilly: true,
+            height: 64,
+            water: true,
+            water_level: 64,
+            ..NewTerrain::default()
+        };
+        let terrain = options.build().unwrap();
+        let same_seed = options.build().unwrap();
+        let mut dry = 0;
+        let mut wet = 0;
+        for z in 0..options.depth {
+            for x in 0..options.width {
+                assert_eq!(terrain.height(x, z), same_seed.height(x, z));
+                if terrain.water_level(x, z).is_some() {
+                    assert!(terrain.height(x, z).unwrap() < 64.0);
+                    wet += 1;
+                } else {
+                    dry += 1;
+                }
+            }
+        }
+        assert!(wet > 0 && dry > 0);
     }
 
     #[test]
