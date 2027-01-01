@@ -6,6 +6,8 @@ use std::path::Path;
 use image::{DynamicImage, ImageBuffer, ImageFormat, ImageReader, Luma};
 
 mod minecraft;
+mod minecraft_import;
+pub use minecraft_import::ChunkArea;
 pub const MIN_HEIGHT: f32 = -64.0;
 pub const MAX_HEIGHT: f32 = 320.0;
 pub const TILE_SIZE: u32 = 128;

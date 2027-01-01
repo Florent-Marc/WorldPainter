@@ -174,3 +174,15 @@ can hide the density overlay. The `.wpt` stores density, and earlier project
 versions open with no woodland. Minecraft export places deterministic oaks
 or spruce on dry grass and dirt. Taiga and snowy plains use spruce. The
 overlay shows density rather than individual tree positions.
+
+### Minecraft surface import
+
+Choose **Import Minecraft…** and enter a Java 1.18–1.20.4 world folder,
+the first X/Z chunk coordinates and the rectangle size in chunks. Every
+selected chunk must be fully generated. The source files are read-only,
+and the imported northwest corner becomes (0, 0) in the Rust editor.
+
+The importer recovers one ground height and water level per column,
+approximates surface materials, and maps supported biomes. Buildings,
+caves, trees, entities and unsupported block details are not reconstructed.
+Exporting the edited terrain creates a new Minecraft world.

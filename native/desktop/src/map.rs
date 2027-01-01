@@ -137,12 +137,16 @@ impl Map {
         } else {
             Terrain::open_png(path).map_err(|error| error.to_string())?
         };
+        self.replace_terrain(terrain);
+        Ok(())
+    }
+
+    pub fn replace_terrain(&mut self, terrain: Terrain) {
         self.terrain = terrain;
         self.tiles.clear();
         self.demo = false;
         self.last_dab = None;
         self.reset();
-        Ok(())
     }
 
     pub fn save(&mut self, path: &Path) -> Result<(), String> {

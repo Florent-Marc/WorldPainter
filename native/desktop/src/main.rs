@@ -8,7 +8,9 @@ use map::{BrushSettings, Map, Tool};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use worldpainter_terrain_core::{Biome, Material, MAX_HEIGHT, MIN_HEIGHT};
+use worldpainter_terrain_core::{
+    Biome, ChunkArea, Material, Terrain, MAX_HEIGHT, MIN_HEIGHT, TILE_SIZE,
+};
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
 const HIGHLIGHT: Color32 = Color32::from_rgb(125, 219, 180);
@@ -124,6 +126,12 @@ enum FileAction {
     Open,
     Save,
     Export,
+    Import,
+}
+
+enum WorldResult {
+    Exported,
+    Imported(Terrain),
 }
 
 struct Desktop {
@@ -134,8 +142,10 @@ struct Desktop {
     file_action: Option<FileAction>,
     file_path: String,
     file_error: Option<String>,
-    export_job: Option<Receiver<Result<(), String>>>,
-    export_status: Option<String>,
+    world_job: Option<Receiver<Result<WorldResult, String>>>,
+    world_status: Option<String>,
+    import_area: ChunkArea,
+    importing: bool,
 }
 
 impl Desktop {
@@ -156,8 +166,15 @@ impl Desktop {
             file_action: None,
             file_path: String::new(),
             file_error: None,
-            export_job: None,
-            export_status: None,
+            world_job: None,
+            world_status: None,
+            import_area: ChunkArea {
+                x: 0,
+                z: 0,
+                width: 1,
+                depth: 1,
+            },
+            importing: false,
         }
     }
 
@@ -180,12 +197,23 @@ impl Desktop {
             }
             if ui
                 .add_enabled(
-                    self.export_job.is_none(),
+                    self.world_job.is_none(),
                     egui::Button::new("Export Minecraft…"),
                 )
                 .clicked()
             {
                 self.file_action = Some(FileAction::Export);
+                self.file_error = None;
+                self.file_path.clear();
+            }
+            if ui
+                .add_enabled(
+                    self.world_job.is_none(),
+                    egui::Button::new("Import Minecraft…"),
+                )
+                .clicked()
+            {
+                self.file_action = Some(FileAction::Import);
                 self.file_error = None;
                 self.file_path.clear();
             }
@@ -313,40 +341,63 @@ impl Desktop {
         });
     }
 
-    fn export(&mut self, ctx: &egui::Context) {
-        let path = Path::new(self.file_path.trim()).to_path_buf();
-        let terrain = self.map.export_snapshot();
+    fn start_world_job(
+        &mut self,
+        ctx: &egui::Context,
+        importing: bool,
+        work: impl FnOnce() -> Result<WorldResult, String> + Send + 'static,
+    ) {
         let (sender, receiver) = mpsc::channel();
         let context = ctx.clone();
         let job = std::thread::Builder::new()
-            .name("minecraft-export".to_owned())
+            .name("minecraft-io".to_owned())
             .spawn(move || {
-                let result = terrain
-                    .export_minecraft(&path)
-                    .map_err(|error| error.to_string());
-                let _ = sender.send(result);
+                let _ = sender.send(work());
                 context.request_repaint();
             });
         match job {
             Ok(_) => {
-                self.export_job = Some(receiver);
-                self.export_status = Some("Exporting Minecraft world…".to_owned());
+                self.importing = importing;
+                self.world_job = Some(receiver);
+                self.world_status = Some(
+                    if importing {
+                        "Importing Minecraft terrain…"
+                    } else {
+                        "Exporting Minecraft world…"
+                    }
+                    .to_owned(),
+                );
                 self.file_action = None;
             }
             Err(error) => self.file_error = Some(error.to_string()),
         }
     }
 
-    fn poll_export(&mut self) {
-        let Some(job) = &self.export_job else { return };
+    fn poll_world_job(&mut self) {
+        let Some(job) = &self.world_job else { return };
         let status = match job.try_recv() {
-            Ok(Ok(())) => "Minecraft world exported.".to_owned(),
-            Ok(Err(error)) => format!("Minecraft export failed. {error}"),
-            Err(TryRecvError::Disconnected) => "Minecraft export stopped unexpectedly.".to_owned(),
+            Ok(Ok(WorldResult::Exported)) => "Minecraft world exported.".to_owned(),
+            Ok(Ok(WorldResult::Imported(terrain))) => {
+                let status = format!(
+                    "Imported Minecraft terrain ({} × {} blocks).",
+                    terrain.width(),
+                    terrain.depth()
+                );
+                self.map.replace_terrain(terrain);
+                status
+            }
+            Ok(Err(error)) => format!(
+                "Minecraft {} failed. {error}",
+                if self.importing { "import" } else { "export" }
+            ),
+            Err(TryRecvError::Disconnected) => {
+                "Minecraft operation stopped unexpectedly.".to_owned()
+            }
             Err(TryRecvError::Empty) => return,
         };
-        self.export_status = Some(status);
-        self.export_job = None;
+        self.world_status = Some(status);
+        self.world_job = None;
+        self.importing = false;
     }
 
     fn file_dialog(&mut self, ctx: &egui::Context) {
@@ -369,6 +420,11 @@ impl Desktop {
                 "Export world",
                 "Enter the path of a new world folder. Existing folders are preserved.",
             ),
+            FileAction::Import => (
+                "Import Minecraft Java",
+                "Replace terrain",
+                "Select a world folder and a rectangle of generated Overworld chunks.",
+            ),
         };
         let mut open = true;
         egui::Window::new(title)
@@ -378,25 +434,74 @@ impl Desktop {
                 ui.label(help);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.file_path)
-                        .hint_text("Terrain file path")
+                        .hint_text(
+                            if matches!(action, FileAction::Import | FileAction::Export) {
+                                "World folder path"
+                            } else {
+                                "Terrain file path"
+                            },
+                        )
                         .desired_width(325.0),
                 );
+                if matches!(action, FileAction::Import) {
+                    const LIMIT: u32 = 2048 / 16;
+                    for (label, value) in [
+                        ("First chunk X", &mut self.import_area.x),
+                        ("First chunk Z", &mut self.import_area.z),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            ui.add(egui::DragValue::new(value));
+                        });
+                    }
+                    for (label, value) in [
+                        ("Width (chunks)", &mut self.import_area.width),
+                        ("Depth (chunks)", &mut self.import_area.depth),
+                    ] {
+                        ui.horizontal(|ui| {
+                            ui.label(label);
+                            ui.add(egui::DragValue::new(value).range(1..=LIMIT));
+                        });
+                    }
+                    ui.label(format!(
+                        "{} × {} blocks. Replaces current terrain and history.",
+                        self.import_area.width * TILE_SIZE,
+                        self.import_area.depth * TILE_SIZE
+                    ));
+                }
                 if ui
                     .add_enabled(!self.file_path.trim().is_empty(), egui::Button::new(label))
                     .clicked()
                 {
-                    if matches!(action, FileAction::Export) {
-                        self.export(ctx);
-                    } else {
-                        let path = Path::new(self.file_path.trim());
-                        let result = match action {
-                            FileAction::Open => self.map.open(path),
-                            FileAction::Save => self.map.save(path),
-                            FileAction::Export => unreachable!(),
-                        };
-                        match result {
-                            Ok(()) => self.file_action = None,
-                            Err(error) => self.file_error = Some(error),
+                    let path = Path::new(self.file_path.trim()).to_path_buf();
+                    match action {
+                        FileAction::Export => {
+                            let terrain = self.map.export_snapshot();
+                            self.start_world_job(ctx, false, move || {
+                                terrain
+                                    .export_minecraft(&path)
+                                    .map(|()| WorldResult::Exported)
+                                    .map_err(|error| error.to_string())
+                            });
+                        }
+                        FileAction::Import => {
+                            let area = self.import_area;
+                            self.start_world_job(ctx, true, move || {
+                                Terrain::import_minecraft(&path, area)
+                                    .map(WorldResult::Imported)
+                                    .map_err(|error| error.to_string())
+                            });
+                        }
+                        FileAction::Open | FileAction::Save => {
+                            let result = if matches!(action, FileAction::Open) {
+                                self.map.open(&path)
+                            } else {
+                                self.map.save(&path)
+                            };
+                            match result {
+                                Ok(()) => self.file_action = None,
+                                Err(error) => self.file_error = Some(error),
+                            }
                         }
                     }
                 }
@@ -478,8 +583,8 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_export();
-        if let Some(status) = &self.export_status {
+        self.poll_world_job();
+        if let Some(status) = &self.world_status {
             egui::TopBottomPanel::bottom("export-status").show(ctx, |ui| {
                 ui.label(status);
             });
@@ -514,12 +619,15 @@ impl eframe::App for Desktop {
                     }
                 });
             });
-            self.terrain_toolbar(ui);
+            ui.add_enabled_ui(!self.importing, |ui| self.terrain_toolbar(ui));
         });
         if self.settings.layout.palette == PaletteMode::AutoHide {
             self.auto_hide_rail(ctx);
         }
         egui::CentralPanel::default().show(ctx, |ui| {
+            if self.importing {
+                ui.disable();
+            }
             let style = Style::from_egui(ui.style());
             DockArea::new(&mut self.settings.layout.dock)
                 .style(style)
