@@ -1,8 +1,8 @@
-name: Publish master prerelease
+name: Publish WorldPainter prerelease
 
 on:
   push:
-    branches: [master]
+    branches: [master, feature/editable-roads]
 
 permissions:
   contents: read
@@ -29,8 +29,42 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-  release:
+  windows:
     needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v5
+        with:
+          name: WorldPainter-java17
+          path: installer-input
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Command candle.exe -ErrorAction SilentlyContinue)) {
+            if ($env:WIX) {
+              $env:PATH = "$(Join-Path $env:WIX 'bin');$env:PATH"
+            }
+          }
+          $appName = if ($env:GITHUB_REF_NAME -eq 'master') { 'WorldPainter' } else { 'WorldPainter Roads' }
+          $upgradeId = if ($env:GITHUB_REF_NAME -eq 'master') { '431687a1-d479-4932-b99e-ca346b30eada' } else { 'cb9a6d7f-7d25-48bc-83c3-d01c111a7cff' }
+          jpackage --type msi --input installer-input --dest installer-output --main-jar WorldPainter.jar `
+            --name "$appName" --app-version 2.27.2 --win-upgrade-uuid "$upgradeId" `
+            --win-menu --win-shortcut --win-dir-chooser --win-per-user-install
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Move-Item (Get-ChildItem installer-output -Filter *.msi -File).FullName WorldPainter-Windows-x64.msi
+      - uses: actions/upload-artifact@v5
+        with:
+          name: WorldPainter-Windows-x64
+          path: WorldPainter-Windows-x64.msi
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: [build, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -38,16 +72,23 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: WorldPainter-java17
+      - uses: actions/download-artifact@v5
+        with:
+          name: WorldPainter-Windows-x64
       - name: Publish prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="master-${GITHUB_RUN_ID}"
+          channel=master
+          if [[ "$GITHUB_REF_NAME" == feature/editable-roads ]]; then
+            channel=roads
+          fi
+          tag="$channel-${GITHUB_RUN_ID}"
           if gh release view "$tag" >/dev/null 2>&1; then
             exit 0
           fi
-          gh release create "$tag" WorldPainter.jar \
-            --target "$GITHUB_SHA" --title "Master ${GITHUB_SHA:0:12}" \
+          gh release create "$tag" WorldPainter.jar WorldPainter-Windows-x64.msi \
+            --target "$GITHUB_SHA" --title "$channel ${GITHUB_SHA:0:12}" \
             --prerelease --latest=false \
-            --notes "Automated build of commit $GITHUB_SHA. Run the downloaded JAR with Java 17: \`java -jar WorldPainter.jar\`."
+            --notes "Automated build of commit $GITHUB_SHA. On Windows x64, the MSI includes Java. For the standalone JAR, use Java 17: \`java -jar WorldPainter.jar\`."
