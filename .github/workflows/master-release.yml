@@ -52,7 +52,7 @@ jobs:
           $appName = if ($env:GITHUB_REF_NAME -eq 'master') { 'WorldPainter' } else { 'WorldPainter Roads' }
           $upgradeId = if ($env:GITHUB_REF_NAME -eq 'master') { '431687a1-d479-4932-b99e-ca346b30eada' } else { 'cb9a6d7f-7d25-48bc-83c3-d01c111a7cff' }
           jpackage --type msi --input installer-input --dest installer-output --main-jar WorldPainter.jar `
-            --name "$appName" --app-version 2.27.2 --win-upgrade-uuid "$upgradeId" `
+            --name "$appName" --app-version "2.27.$env:GITHUB_RUN_NUMBER" --win-upgrade-uuid "$upgradeId" `
             --win-menu --win-shortcut --win-dir-chooser --win-per-user-install
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Move-Item (Get-ChildItem installer-output -Filter *.msi -File).FullName WorldPainter-Windows-x64.msi
