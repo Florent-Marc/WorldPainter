@@ -649,7 +649,7 @@ impl Desktop {
             let removed = old_width * old_depth - kept;
             let added = options.width * options.depth - kept;
             ui.label(format!("{removed} columns removed, {added} added."));
-            ui.label("Resizing clears the edit history.");
+            ui.label("Undo restores the terrain before resizing.");
             ui.horizontal(|ui| {
                 let apply = ui
                     .add_enabled(
@@ -670,10 +670,7 @@ impl Desktop {
                 (options.x, options.z),
                 f32::from(options.fill),
             );
-            self.world_status = Some(format!(
-                "Resized terrain ({} × {} blocks).",
-                options.width, options.depth
-            ));
+            self.world_status = None;
             self.resize_terrain = None;
         } else if response.should_close() {
             self.resize_terrain = None;

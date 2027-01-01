@@ -183,8 +183,8 @@ pub struct Terrain {
     tiles_wide: u32,
     tiles: Vec<Tile>,
     stroke: Option<HashMap<usize, Cell>>,
-    undo: VecDeque<Vec<Change>>,
-    redo: Vec<Vec<Change>>,
+    undo: VecDeque<HistoryEntry>,
+    redo: Vec<HistoryEntry>,
     undo_cells: usize,
 }
 
@@ -192,6 +192,27 @@ struct Change {
     index: usize,
     before: Cell,
     after: Cell,
+}
+
+struct TerrainGrid {
+    width: u32,
+    depth: u32,
+    tiles_wide: u32,
+    tiles: Vec<Tile>,
+}
+
+enum HistoryEntry {
+    Stroke(Vec<Change>),
+    Resize { grid: TerrainGrid, cost: usize },
+}
+
+impl HistoryEntry {
+    fn cost(&self) -> usize {
+        match self {
+            Self::Stroke(changes) => changes.len(),
+            Self::Resize { cost, .. } => *cost,
+        }
+    }
 }
 
 impl Terrain {
@@ -244,6 +265,34 @@ impl Terrain {
                 fill
             }
         }))
+    }
+
+    /// Resize the active terrain as a single undoable operation.
+    pub fn resize(&mut self, size: (u32, u32), origin: (i32, i32), fill_height: f32) -> bool {
+        if size == (self.width, self.depth) && origin == (0, 0) {
+            return false;
+        }
+        let Some(resized) = self.resized(size, origin, fill_height) else {
+            return false;
+        };
+        self.finish_stroke();
+        let mut grid = TerrainGrid {
+            width: resized.width,
+            depth: resized.depth,
+            tiles_wide: resized.tiles_wide,
+            tiles: resized.tiles,
+        };
+        let cost = (self.width * self.depth).max(grid.width * grid.depth) as usize;
+        self.swap_grid(&mut grid);
+        self.record(HistoryEntry::Resize { grid, cost });
+        true
+    }
+
+    fn swap_grid(&mut self, grid: &mut TerrainGrid) {
+        std::mem::swap(&mut self.width, &mut grid.width);
+        std::mem::swap(&mut self.depth, &mut grid.depth);
+        std::mem::swap(&mut self.tiles_wide, &mut grid.tiles_wide);
+        std::mem::swap(&mut self.tiles, &mut grid.tiles);
     }
 
     fn from_samples(width: u32, depth: u32, heights: Vec<u16>) -> Self {
@@ -635,11 +684,15 @@ impl Terrain {
         if changes.is_empty() {
             return;
         }
+        self.record(HistoryEntry::Stroke(changes));
+    }
+
+    fn record(&mut self, entry: HistoryEntry) {
         self.redo.clear();
-        self.undo_cells += changes.len();
-        self.undo.push_back(changes);
+        self.undo_cells += entry.cost();
+        self.undo.push_back(entry);
         while self.undo_cells > UNDO_CELLS || self.undo.len() > 64 {
-            self.undo_cells -= self.undo.pop_front().unwrap().len();
+            self.undo_cells -= self.undo.pop_front().unwrap().cost();
         }
     }
 
@@ -652,20 +705,35 @@ impl Terrain {
 
     pub fn undo(&mut self) -> Option<Bounds> {
         self.finish_stroke();
-        let changes = self.undo.pop_back()?;
-        self.undo_cells -= changes.len();
-        let bounds = self.apply(&changes, false);
-        self.redo.push(changes);
+        let mut entry = self.undo.pop_back()?;
+        self.undo_cells -= entry.cost();
+        let bounds = self.apply_history(&mut entry, false);
+        self.redo.push(entry);
         bounds
     }
 
     pub fn redo(&mut self) -> Option<Bounds> {
         self.finish_stroke();
-        let changes = self.redo.pop()?;
-        let bounds = self.apply(&changes, true);
-        self.undo_cells += changes.len();
-        self.undo.push_back(changes);
+        let mut entry = self.redo.pop()?;
+        let bounds = self.apply_history(&mut entry, true);
+        self.undo_cells += entry.cost();
+        self.undo.push_back(entry);
         bounds
+    }
+
+    fn apply_history(&mut self, entry: &mut HistoryEntry, forward: bool) -> Option<Bounds> {
+        match entry {
+            HistoryEntry::Stroke(changes) => self.apply(changes, forward),
+            HistoryEntry::Resize { grid, .. } => {
+                self.swap_grid(grid);
+                Some(Bounds {
+                    min_x: 0,
+                    min_z: 0,
+                    max_x: self.width - 1,
+                    max_z: self.depth - 1,
+                })
+            }
+        }
     }
 
     fn apply(&mut self, changes: &[Change], forward: bool) -> Option<Bounds> {
@@ -734,6 +802,34 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_and_redo_cross_a_resize_and_recover_cropped_columns() {
+        let mut terrain = Terrain::from_fn(130, 5, |_, _| 64.0).unwrap();
+        terrain.begin_stroke();
+        terrain.dab(129.5, 2.5, 1, 1.0, Brush::Paint(Material::Sand));
+        let painted = terrain.cells().collect::<Vec<_>>();
+        assert!(terrain.resize((128, 5), (0, 0), 64.0));
+        terrain.begin_stroke();
+        terrain.dab(127.5, 2.5, 1, 1.0, Brush::Paint(Material::Gravel));
+        terrain.finish_stroke();
+
+        terrain.undo().unwrap();
+        assert_eq!(terrain.material(127, 2), Some(Material::Automatic));
+        assert_eq!(terrain.undo().unwrap().max_x, 129);
+        assert!(terrain.cells().eq(painted));
+        terrain.undo().unwrap();
+        assert_eq!(terrain.material(129, 2), Some(Material::Automatic));
+        terrain.redo().unwrap();
+        assert_eq!(terrain.material(129, 2), Some(Material::Sand));
+        assert_eq!(terrain.redo().unwrap().max_x, 127);
+        terrain.redo().unwrap();
+        assert_eq!(terrain.material(127, 2), Some(Material::Gravel));
+
+        terrain.undo().unwrap();
+        assert!(terrain.resize((128, 5), (-1, 0), 64.0));
+        assert!(!terrain.can_redo());
+    }
 
     #[test]
     fn resize_crops_and_extends_across_tiles_without_changing_copied_cells() {

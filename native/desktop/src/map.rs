@@ -167,10 +167,12 @@ impl Map {
     }
 
     pub fn resize(&mut self, size: (u32, u32), origin: (i32, i32), fill: f32) {
-        if let Some(terrain) = self.terrain.resized(size, origin, fill) {
-            let project_path = self.project_path.take();
-            self.replace_terrain(terrain);
-            self.project_path = project_path;
+        self.finish_stroke();
+        if self.terrain.resize(size, origin, fill) {
+            self.unsaved = true;
+            self.demo = false;
+            self.tiles.clear();
+            self.reset();
         }
     }
 
@@ -221,16 +223,27 @@ impl Map {
     }
     pub fn undo(&mut self) {
         self.finish_stroke();
+        let old_size = self.dimensions();
         if let Some(bounds) = self.terrain.undo() {
-            self.unsaved = true;
-            self.invalidate(bounds);
+            self.refresh_after_history(old_size, bounds);
         }
     }
+
     pub fn redo(&mut self) {
         self.finish_stroke();
+        let old_size = self.dimensions();
         if let Some(bounds) = self.terrain.redo() {
-            self.unsaved = true;
+            self.refresh_after_history(old_size, bounds);
+        }
+    }
+
+    fn refresh_after_history(&mut self, old_size: (u32, u32), bounds: Bounds) {
+        self.unsaved = true;
+        if old_size == self.dimensions() {
             self.invalidate(bounds);
+        } else {
+            self.tiles.clear();
+            self.reset();
         }
     }
 
