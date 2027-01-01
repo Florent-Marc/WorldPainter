@@ -149,3 +149,9 @@ the selected Y. **Drain** clears water in the brush area. Both support
 undo and redo and leave the underlying terrain unchanged.
 The new `.wpt` format stores water alongside heights and materials.
 Older `.wpt` files open as dry terrain. PNG continues to store only heights.
+
+**Biome** paints an editable biome overlay without changing the underlying
+terrain. **Automatic** clears the painted biome for the selected area.
+Toggle **Painted biomes** in the Layers palette to inspect the relief.
+The `.wpt` format stores painted biomes. Earlier projects load with
+automatic biomes. This editor overlay does not generate Minecraft biomes.

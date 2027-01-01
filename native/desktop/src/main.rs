@@ -7,7 +7,7 @@ use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
 use map::{BrushSettings, Map, Tool};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use worldpainter_terrain_core::{Material, MAX_HEIGHT, MIN_HEIGHT};
+use worldpainter_terrain_core::{Biome, Material, MAX_HEIGHT, MIN_HEIGHT};
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
 const HIGHLIGHT: Color32 = Color32::from_rgb(125, 219, 180);
@@ -95,6 +95,8 @@ impl Layout {
 struct Layers {
     contours: bool,
     roads: bool,
+    #[serde(default)]
+    biomes: bool,
 }
 
 impl Default for Layers {
@@ -102,6 +104,7 @@ impl Default for Layers {
         Self {
             contours: true,
             roads: true,
+            biomes: false,
         }
     }
 }
@@ -176,6 +179,7 @@ impl Desktop {
                 (Tool::Paint, "Paint"),
                 (Tool::Water, "Water"),
                 (Tool::Drain, "Drain"),
+                (Tool::Biome, "Biome"),
             ] {
                 if ui
                     .selectable_label(self.brush.tool == tool, label)
@@ -183,6 +187,9 @@ impl Desktop {
                 {
                     self.map.finish_stroke();
                     self.brush.tool = tool;
+                    if tool == Tool::Biome {
+                        self.settings.layers.biomes = true;
+                    }
                 }
             }
             if self.brush.tool != Tool::Pan {
@@ -240,6 +247,20 @@ impl Desktop {
                                 .prefix("Water Y "),
                         );
                     }
+                    Tool::Biome => {
+                        egui::ComboBox::from_id_salt("paint-biome")
+                            .selected_text(self.brush.biome.label())
+                            .show_ui(ui, |ui| {
+                                for biome in Biome::ALL {
+                                    let label = if biome == Biome::Automatic {
+                                        RichText::new(biome.label())
+                                    } else {
+                                        RichText::new(biome.label()).color(map::biome_colour(biome))
+                                    };
+                                    ui.selectable_value(&mut self.brush.biome, biome, label);
+                                }
+                            });
+                    }
                     Tool::Pan | Tool::Drain => {}
                 }
             }
@@ -272,7 +293,7 @@ impl Desktop {
             FileAction::Save => (
                 "Save terrain",
                 "Save new file",
-                "Use .wpt for heights, materials and water. PNG stores heights only.",
+                "Use .wpt for heights, materials, water and biomes. PNG stores heights only.",
             ),
         };
         let mut open = true;
@@ -459,9 +480,13 @@ impl TabViewer for Tabs<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
         match tab {
-            Tab::Map => self
-                .map
-                .show(ui, self.layers.contours, self.layers.roads, self.brush),
+            Tab::Map => self.map.show(
+                ui,
+                self.layers.contours,
+                self.layers.roads,
+                self.layers.biomes,
+                self.brush,
+            ),
             Tab::Layers => show_layers(ui, self.layers),
             Tab::Legend => {
                 ui.heading("Map legend");
@@ -495,6 +520,7 @@ fn show_layers(ui: &mut egui::Ui, layers: &mut Layers) {
     ui.add_space(7.0);
     ui.checkbox(&mut layers.contours, "Elevation contours");
     ui.checkbox(&mut layers.roads, "Road alignment");
+    ui.checkbox(&mut layers.biomes, "Painted biomes");
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, Texture
 
 use std::collections::HashMap;
 use std::path::Path;
-use worldpainter_terrain_core::{Bounds, Brush, Material, Terrain, TILE_SIZE};
+use worldpainter_terrain_core::{Biome, Bounds, Brush, Material, Terrain, TILE_SIZE};
 
 const SIZE: f32 = 512.0;
 const ROAD: &[(f32, f32)] = &[
@@ -37,6 +37,7 @@ pub enum Tool {
     Paint,
     Water,
     Drain,
+    Biome,
 }
 
 #[derive(Clone, Copy)]
@@ -48,6 +49,7 @@ pub struct BrushSettings {
     pub target: f32,
     pub material: Material,
     pub water_level: i16,
+    pub biome: Biome,
 }
 
 impl Default for BrushSettings {
@@ -60,6 +62,7 @@ impl Default for BrushSettings {
             target: 70.0,
             material: Material::Grass,
             water_level: 63,
+            biome: Biome::Forest,
         }
     }
 }
@@ -113,6 +116,7 @@ impl Camera {
 struct Tile {
     terrain: TextureHandle,
     contours: TextureHandle,
+    biomes: Option<TextureHandle>,
 }
 
 impl Map {
@@ -197,7 +201,7 @@ impl Map {
         let strength = match brush {
             Brush::Raise | Brush::Lower => settings.strength,
             Brush::Smooth | Brush::Flatten(_) => settings.blend as f32 / 100.0,
-            Brush::Paint(_) | Brush::Water(_) | Brush::Drain => 1.0,
+            Brush::Paint(_) | Brush::Water(_) | Brush::Drain | Brush::Biome(_) => 1.0,
         };
         let start = self.last_dab.unwrap_or(point);
         let distance = (point - start).length();
@@ -227,7 +231,14 @@ impl Map {
         self.camera.zoom
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, contours: bool, roads: bool, brush: BrushSettings) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        contours: bool,
+        roads: bool,
+        biomes: bool,
+        brush: BrushSettings,
+    ) {
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return;
@@ -258,6 +269,7 @@ impl Map {
             Tool::Paint => Some(Brush::Paint(brush.material)),
             Tool::Water => Some(Brush::Water(brush.water_level)),
             Tool::Drain => Some(Brush::Drain),
+            Tool::Biome => Some(Brush::Biome(brush.biome)),
         };
         if let Some(operation) = operation {
             if response.drag_started_by(egui::PointerButton::Primary) || response.clicked() {
@@ -296,6 +308,11 @@ impl Map {
                     .entry((x, z))
                     .or_insert_with(|| make_tile(ui.ctx(), &self.terrain, px, pz, size));
                 painter.image(tile.terrain.id(), destination, uv, Color32::WHITE);
+                if biomes {
+                    if let Some(texture) = &tile.biomes {
+                        painter.image(texture.id(), destination, uv, Color32::WHITE);
+                    }
+                }
                 if contours {
                     painter.image(tile.contours.id(), destination, uv, Color32::WHITE);
                 }
@@ -351,6 +368,12 @@ impl Map {
                         {
                             label.push_str(&format!("   Water Y {level}"));
                         }
+                        if biomes {
+                            if let Some(biome) = self.terrain.biome(world.x as u32, world.y as u32)
+                            {
+                                label.push_str(&format!("   {}", biome.label()));
+                            }
+                        }
                         label
                     },
                     egui::FontId::monospace(13.0),
@@ -389,11 +412,13 @@ fn make_tile(ctx: &egui::Context, model: &Terrain, x: u32, z: u32, size: [u32; 2
     let area = (size[0] * size[1]) as usize;
     let mut terrain = Vec::with_capacity(area);
     let mut contours = Vec::with_capacity(area);
+    let mut biomes = Vec::with_capacity(area);
     for row in 0..size[1] {
         for column in 0..size[0] {
             let px = x + column;
             let pz = z + row;
             let height = model.height(px, pz).unwrap();
+            biomes.push(biome_colour(model.biome(px, pz).unwrap()));
             if let Some(level) = model
                 .water_level(px, pz)
                 .filter(|level| f32::from(*level) > height)
@@ -449,7 +474,25 @@ fn make_tile(ctx: &egui::Context, model: &Terrain, x: u32, z: u32, size: [u32; 2
     Tile {
         terrain: tex("terrain", terrain),
         contours: tex("contours", contours),
+        biomes: biomes
+            .iter()
+            .any(|&colour| colour != Color32::TRANSPARENT)
+            .then(|| tex("biomes", biomes)),
     }
+}
+
+pub fn biome_colour(biome: Biome) -> Color32 {
+    let (r, g, b) = match biome {
+        Biome::Automatic => return Color32::TRANSPARENT,
+        Biome::Plains => (164, 220, 91),
+        Biome::Forest => (22, 126, 43),
+        Biome::Desert => (255, 195, 72),
+        Biome::Swamp => (147, 104, 173),
+        Biome::Taiga => (54, 199, 183),
+        Biome::SnowyPlains => (219, 239, 255),
+        Biome::Ocean => (28, 121, 247),
+    };
+    Color32::from_rgba_unmultiplied(r, g, b, 145)
 }
 
 #[cfg(test)]

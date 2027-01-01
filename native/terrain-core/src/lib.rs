@@ -10,6 +10,7 @@ pub const MAX_HEIGHT: f32 = 320.0;
 pub const TILE_SIZE: u32 = 128;
 const TERRAIN_V1: [u8; 8] = *b"WPTILE01";
 const TERRAIN_V2: [u8; 8] = *b"WPTILE02";
+const TERRAIN_V3: [u8; 8] = *b"WPTILE03";
 const DRY: i16 = i16::MIN;
 const MAX_SIDE: u32 = 2048;
 const UNDO_CELLS: usize = 2048 * 2048;
@@ -57,6 +58,50 @@ impl Material {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Biome {
+    #[default]
+    Automatic = 0,
+    Plains = 1,
+    Forest = 2,
+    Desert = 3,
+    Swamp = 4,
+    Taiga = 5,
+    SnowyPlains = 6,
+    Ocean = 7,
+}
+
+impl Biome {
+    pub const ALL: [Self; 8] = [
+        Self::Automatic,
+        Self::Plains,
+        Self::Forest,
+        Self::Desert,
+        Self::Swamp,
+        Self::Taiga,
+        Self::SnowyPlains,
+        Self::Ocean,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => "Automatic",
+            Self::Plains => "Plains",
+            Self::Forest => "Forest",
+            Self::Desert => "Desert",
+            Self::Swamp => "Swamp",
+            Self::Taiga => "Taiga",
+            Self::SnowyPlains => "Snowy plains",
+            Self::Ocean => "Ocean",
+        }
+    }
+
+    fn from_byte(value: u8) -> Option<Self> {
+        Self::ALL.get(value as usize).copied()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Brush {
     Raise,
@@ -66,6 +111,7 @@ pub enum Brush {
     Paint(Material),
     Water(i16),
     Drain,
+    Biome(Biome),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +119,7 @@ struct Cell {
     height: u16,
     material: Material,
     water: i16,
+    biome: Biome,
 }
 
 struct Tile {
@@ -109,6 +156,7 @@ impl Terrain {
         Some(Self::from_cells(width, depth, |x, z| Cell {
             height: encode(height(x, z)),
             material: Material::Automatic,
+            biome: Biome::Automatic,
             water: DRY,
         }))
     }
@@ -117,6 +165,7 @@ impl Terrain {
         Self::from_cells(width, depth, |x, z| Cell {
             height: heights[(z * width + x) as usize],
             material: Material::Automatic,
+            biome: Biome::Automatic,
             water: DRY,
         })
     }
@@ -193,6 +242,10 @@ impl Terrain {
         (x < self.width && z < self.depth).then(|| self.cell(x, z).material)
     }
 
+    pub fn biome(&self, x: u32, z: u32) -> Option<Biome> {
+        (x < self.width && z < self.depth).then(|| self.cell(x, z).biome)
+    }
+
     pub fn water_level(&self, x: u32, z: u32) -> Option<i16> {
         if x >= self.width || z >= self.depth {
             return None;
@@ -220,6 +273,7 @@ impl Terrain {
             Cell {
                 height,
                 material: Material::Automatic,
+                biome: Biome::Automatic,
                 water: if decode(height) < f32::from(level) {
                     level
                 } else {
@@ -235,11 +289,13 @@ impl Terrain {
         reader.read_exact(&mut header)?;
         let width = u32::from_le_bytes(header[8..12].try_into().unwrap());
         let depth = u32::from_le_bytes(header[12..16].try_into().unwrap());
-        let stride = if header[..8] == TERRAIN_V1 { 3 } else { 5 };
-        if (header[..8] != TERRAIN_V1 && header[..8] != TERRAIN_V2)
-            || !(1..=MAX_SIDE).contains(&width)
-            || !(1..=MAX_SIDE).contains(&depth)
-        {
+        let stride = match header[..8].try_into().unwrap() {
+            TERRAIN_V1 => 3,
+            TERRAIN_V2 => 5,
+            TERRAIN_V3 => 6,
+            _ => 0,
+        };
+        if stride == 0 || !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&depth) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid Rust terrain project header",
@@ -249,7 +305,9 @@ impl Terrain {
         reader.read_exact(&mut data)?;
         if reader.read(&mut [0])? != 0
             || data.chunks_exact(stride).any(|cell| {
-                Material::from_byte(cell[2]).is_none() || !valid_water(read_water(cell))
+                Material::from_byte(cell[2]).is_none()
+                    || !valid_water(read_water(cell))
+                    || read_biome(cell).is_none()
             })
         {
             return Err(io::Error::new(
@@ -264,19 +322,21 @@ impl Terrain {
                 height: u16::from_le_bytes([cell[0], cell[1]]),
                 material: Material::from_byte(cell[2]).unwrap(),
                 water: read_water(cell),
+                biome: read_biome(cell).unwrap(),
             }
         }))
     }
 
     pub fn save_project(&self, path: &Path) -> io::Result<()> {
-        let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 5) as usize);
-        bytes.extend(TERRAIN_V2);
+        let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 6) as usize);
+        bytes.extend(TERRAIN_V3);
         bytes.extend(self.width.to_le_bytes());
         bytes.extend(self.depth.to_le_bytes());
         for cell in self.cells() {
             bytes.extend(cell.height.to_le_bytes());
             bytes.push(cell.material as u8);
             bytes.extend(cell.water.to_le_bytes());
+            bytes.push(cell.biome as u8);
         }
         write_new(path, &bytes)
     }
@@ -381,6 +441,7 @@ impl Terrain {
                     Brush::Water(level) if f32::from(level) > height => after.water = level,
                     Brush::Water(_) => {}
                     Brush::Drain => after.water = DRY,
+                    Brush::Biome(biome) => after.biome = biome,
                 }
                 if before != after {
                     pending.push((x, z, before, after));
@@ -475,6 +536,10 @@ impl Terrain {
         }
         bounds
     }
+}
+
+fn read_biome(cell: &[u8]) -> Option<Biome> {
+    Biome::from_byte(cell.get(5).copied().unwrap_or(Biome::Automatic as u8))
 }
 
 fn read_water(cell: &[u8]) -> i16 {
@@ -655,6 +720,53 @@ mod tests {
             .unwrap()
             .cells()
             .eq(terrain.cells()));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn biomes_keep_legacy_water_and_roundtrip_across_tiles() {
+        let path = std::env::temp_dir().join(format!("worldpainter-biomes-{}", std::process::id()));
+        let mut legacy = TERRAIN_V2.to_vec();
+        legacy.extend(130_u32.to_le_bytes());
+        legacy.extend(1_u32.to_le_bytes());
+        for _ in 0..130 {
+            legacy.extend(encode(60.0).to_le_bytes());
+            legacy.push(Material::Sand as u8);
+            legacy.extend(70_i16.to_le_bytes());
+        }
+        std::fs::write(&path, legacy).unwrap();
+        let mut terrain = Terrain::open_project(&path).unwrap();
+        assert_eq!(terrain.biome(127, 0), Some(Biome::Automatic));
+        terrain.begin_stroke();
+        terrain
+            .dab(128.0, 0.5, 3, 1.0, Brush::Biome(Biome::Swamp))
+            .unwrap();
+        terrain.finish_stroke();
+        assert_eq!(terrain.biome(127, 0), Some(Biome::Swamp));
+        assert_eq!(terrain.biome(128, 0), Some(Biome::Swamp));
+        assert_eq!(terrain.water_level(128, 0), Some(70));
+        assert_eq!(terrain.material(128, 0), Some(Material::Sand));
+        assert_eq!(terrain.cell(128, 0).height, encode(60.0));
+        terrain.undo().unwrap();
+        assert_eq!(terrain.biome(128, 0), Some(Biome::Automatic));
+        terrain.redo().unwrap();
+        terrain.begin_stroke();
+        terrain
+            .dab(128.5, 0.5, 1, 1.0, Brush::Biome(Biome::Automatic))
+            .unwrap();
+        terrain.finish_stroke();
+        assert_eq!(terrain.biome(128, 0), Some(Biome::Automatic));
+        assert_eq!(terrain.biome(127, 0), Some(Biome::Swamp));
+        std::fs::remove_file(&path).unwrap();
+        terrain.save_project(&path).unwrap();
+        assert!(Terrain::open_project(&path)
+            .unwrap()
+            .cells()
+            .eq(terrain.cells()));
+        let mut data = std::fs::read(&path).unwrap();
+        data[21] = 255;
+        std::fs::write(&path, data).unwrap();
+        assert!(Terrain::open_project(&path).is_err());
         std::fs::remove_file(path).unwrap();
     }
 
