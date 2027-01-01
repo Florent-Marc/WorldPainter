@@ -93,3 +93,24 @@ mvn -pl WPCore -am -DskipTests=false -Dtest=RoadBendMathTest,RoadTest \
   -Dorg.pepsoft.worldpainter.rustRoadMath="$native_lib" \
   -Dorg.pepsoft.worldpainter.requireRustRoadMath=true test
 ```
+
+## Experimental Rust desktop prototype
+
+On the Rust migration branch, the separate desktop prototype uses egui,
+eframe with wgpu, and egui_dock. Install a recent stable Rust toolchain
+(verified with Rust 1.101) and a compatible graphics driver, then run from the
+repository root.
+
+```sh
+cargo run --locked --manifest-path native/desktop/Cargo.toml
+cargo test --locked --manifest-path native/desktop/Cargo.toml
+```
+
+Drag the demo map to pan and scroll to zoom around the pointer. The Layers
+and Legend tabs can be dragged to a new dock position. Select **Floating**
+to open Layers in a separate window or **Auto-hide** to reveal the palette
+from the right edge on hover. **Dock palette** brings it back. The layout
+and layer visibility are saved under the prototype's own application name.
+
+The prototype uses locally generated terrain and has no `.world` import,
+Minecraft export or connection to the Swing application.
