@@ -5,9 +5,9 @@ import org.dynmap.debug.Debug;
 import org.dynmap.renderer.DynmapBlockState;
 import org.pepsoft.util.mdc.MDCCapturingRuntimeException;
 
+import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.net.URI;
-import java.net.URISyntaxException;
+import java.net.URL;
 import java.util.HashMap;
 import java.util.Scanner;
 
@@ -33,10 +33,6 @@ public class ColorScheme {
         this.tempcolors = tempcolors;
     }
 
-    private static URI getColorSchemeDirectory() throws URISyntaxException {
-        return ColorScheme.class.getResource("/extracted/colorschemes").toURI();
-    }
-
     public static ColorScheme getScheme(DynmapCore core, String name) {
         if (name == null)
             name = "default";
@@ -50,8 +46,6 @@ public class ColorScheme {
 
     public static ColorScheme loadScheme(String name) {
         try {
-            final URI colorSchemeBaseUri = getColorSchemeDirectory();
-            URI colorSchemeUri = resolveOpaqueURI(colorSchemeBaseUri, name + ".txt");
             Color[][] colors = new Color[DynmapBlockState.getGlobalIndexMax()][];
             Color[][] biomecolors = new Color[BiomeMap.values().length][];
             Color[][] raincolors = new Color[64][];
@@ -74,15 +68,16 @@ public class ColorScheme {
             }
 
             // Get defaults from biome_rainfall_temp.txt - let custom file override after
-            URI uris[] = {
-                    resolveOpaqueURI(colorSchemeBaseUri, "biome_rainfall_temp.txt"),
-                    resolveOpaqueURI(colorSchemeBaseUri, "default.txt"),
-                    colorSchemeUri };
+            String[] filenames = { "biome_rainfall_temp.txt", "default.txt", name + ".txt" };
+            for (String filename : filenames) {
+                String resourcePath = "/extracted/colorschemes/" + filename;
+                URL resource = ColorScheme.class.getResource(resourcePath);
+                if (resource == null) {
+                    throw new FileNotFoundException(resourcePath);
+                }
+                Debug.debug("Loading colors from '" + resource + "' for " + name + "...");
 
-            for (URI uri: uris) {
-                Debug.debug("Loading colors from '" + uri + "' for " + name + "...");
-
-                try (Scanner scanner = new Scanner(uri.toURL().openStream())) {
+                try (Scanner scanner = new Scanner(resource.openStream())) {
                     while (scanner.hasNextLine()) {
                         String line = scanner.nextLine();
                         if (line.startsWith("#") || line.equals("")) {
@@ -209,7 +204,7 @@ public class ColorScheme {
             interpolateColorTable(tempcolors);
             interpolateColorTable(raincolors);
             return new ColorScheme(name, colors, biomecolors, raincolors, tempcolors);
-        } catch (URISyntaxException | IOException e) {
+        } catch (IOException e) {
             throw new MDCCapturingRuntimeException(e.getClass().getSimpleName() + " while loading Dynmap colour scheme " + name + " (message: " + e.getMessage() + ")", e);
         }
     }
@@ -247,7 +242,4 @@ public class ColorScheme {
         }
     }
 
-    private static URI resolveOpaqueURI(URI baseUri, String filename) throws URISyntaxException {
-        return new URI(baseUri.toString() + '/' + filename);
-    }
 }

@@ -45,12 +45,16 @@ For a few pointers, pitfalls and gotchas about developing WorldPainter, see [thi
 ## More details
 For a more detailed description of the build process, see: https://www.worldpainter.net/doc/building.
 
-## Automatic builds from master
+## Standalone JAR
 
-A successful push build on `master` publishes a GitHub prerelease with a
-`WorldPainter-java17.zip` asset. Extract the archive and run this command from
-the extracted `WorldPainter` directory in a graphical session with Java 17.
+From the repository root, build and launch the standalone JAR with Java 17.
 
 ```sh
-java -jar WorldPainter.jar
+cd WorldPainter
+mvn -pl WPGUI -am -Pstandalone clean package -DskipTests
+java -jar WPGUI/target/WorldPainter.jar
 ```
+
+GitHub Actions publishes the same `WorldPainter.jar` as a prerelease after
+each successful push build on `master`. Run the downloaded file with
+`java -jar WorldPainter.jar`.
