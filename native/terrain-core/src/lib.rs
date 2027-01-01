@@ -8,7 +8,9 @@ use image::{DynamicImage, ImageBuffer, ImageFormat, ImageReader, Luma};
 pub const MIN_HEIGHT: f32 = -64.0;
 pub const MAX_HEIGHT: f32 = 320.0;
 pub const TILE_SIZE: u32 = 128;
-const TERRAIN_MAGIC: [u8; 8] = *b"WPTILE01";
+const TERRAIN_V1: [u8; 8] = *b"WPTILE01";
+const TERRAIN_V2: [u8; 8] = *b"WPTILE02";
+const DRY: i16 = i16::MIN;
 const MAX_SIDE: u32 = 2048;
 const UNDO_CELLS: usize = 2048 * 2048;
 
@@ -62,12 +64,15 @@ pub enum Brush {
     Smooth,
     Flatten(f32),
     Paint(Material),
+    Water(i16),
+    Drain,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cell {
     height: u16,
     material: Material,
+    water: i16,
 }
 
 struct Tile {
@@ -104,6 +109,7 @@ impl Terrain {
         Some(Self::from_cells(width, depth, |x, z| Cell {
             height: encode(height(x, z)),
             material: Material::Automatic,
+            water: DRY,
         }))
     }
 
@@ -111,6 +117,7 @@ impl Terrain {
         Self::from_cells(width, depth, |x, z| Cell {
             height: heights[(z * width + x) as usize],
             material: Material::Automatic,
+            water: DRY,
         })
     }
 
@@ -186,13 +193,50 @@ impl Terrain {
         (x < self.width && z < self.depth).then(|| self.cell(x, z).material)
     }
 
+    pub fn water_level(&self, x: u32, z: u32) -> Option<i16> {
+        if x >= self.width || z >= self.depth {
+            return None;
+        }
+        let level = self.cell(x, z).water;
+        (level != DRY).then_some(level)
+    }
+
+    /// Set up a water plane in a newly generated terrain, without adding an undo step.
+    pub fn from_fn_with_water(
+        width: u32,
+        depth: u32,
+        level: i16,
+        mut height: impl FnMut(u32, u32) -> f32,
+    ) -> Option<Self> {
+        if !(1..=MAX_SIDE).contains(&width)
+            || !(1..=MAX_SIDE).contains(&depth)
+            || !valid_water(level)
+            || level == DRY
+        {
+            return None;
+        }
+        Some(Self::from_cells(width, depth, |x, z| {
+            let height = encode(height(x, z));
+            Cell {
+                height,
+                material: Material::Automatic,
+                water: if decode(height) < f32::from(level) {
+                    level
+                } else {
+                    DRY
+                },
+            }
+        }))
+    }
+
     pub fn open_project(path: &Path) -> io::Result<Self> {
         let mut reader = BufReader::new(File::open(path)?);
         let mut header = [0; 16];
         reader.read_exact(&mut header)?;
         let width = u32::from_le_bytes(header[8..12].try_into().unwrap());
         let depth = u32::from_le_bytes(header[12..16].try_into().unwrap());
-        if header[..8] != TERRAIN_MAGIC
+        let stride = if header[..8] == TERRAIN_V1 { 3 } else { 5 };
+        if (header[..8] != TERRAIN_V1 && header[..8] != TERRAIN_V2)
             || !(1..=MAX_SIDE).contains(&width)
             || !(1..=MAX_SIDE).contains(&depth)
         {
@@ -201,12 +245,12 @@ impl Terrain {
                 "Invalid Rust terrain project header",
             ));
         }
-        let mut data = vec![0; (width * depth * 3) as usize];
+        let mut data = vec![0; (width * depth) as usize * stride];
         reader.read_exact(&mut data)?;
         if reader.read(&mut [0])? != 0
-            || data
-                .chunks_exact(3)
-                .any(|cell| Material::from_byte(cell[2]).is_none())
+            || data.chunks_exact(stride).any(|cell| {
+                Material::from_byte(cell[2]).is_none() || !valid_water(read_water(cell))
+            })
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -214,22 +258,25 @@ impl Terrain {
             ));
         }
         Ok(Self::from_cells(width, depth, |x, z| {
-            let offset = ((z * width + x) * 3) as usize;
+            let offset = (z * width + x) as usize * stride;
+            let cell = &data[offset..offset + stride];
             Cell {
-                height: u16::from_le_bytes([data[offset], data[offset + 1]]),
-                material: Material::from_byte(data[offset + 2]).unwrap(),
+                height: u16::from_le_bytes([cell[0], cell[1]]),
+                material: Material::from_byte(cell[2]).unwrap(),
+                water: read_water(cell),
             }
         }))
     }
 
     pub fn save_project(&self, path: &Path) -> io::Result<()> {
-        let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 3) as usize);
-        bytes.extend(TERRAIN_MAGIC);
+        let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 5) as usize);
+        bytes.extend(TERRAIN_V2);
         bytes.extend(self.width.to_le_bytes());
         bytes.extend(self.depth.to_le_bytes());
         for cell in self.cells() {
             bytes.extend(cell.height.to_le_bytes());
             bytes.push(cell.material as u8);
+            bytes.extend(cell.water.to_le_bytes());
         }
         write_new(path, &bytes)
     }
@@ -297,6 +344,7 @@ impl Terrain {
             || !strength.is_finite()
             || strength <= 0.0
             || matches!(brush, Brush::Flatten(target) if !target.is_finite())
+            || matches!(brush, Brush::Water(level) if !valid_water(level) || level == DRY)
             || !(1..=128).contains(&radius)
         {
             return None;
@@ -330,6 +378,9 @@ impl Terrain {
                             encode(height + (target.clamp(MIN_HEIGHT, MAX_HEIGHT) - height) * mix)
                     }
                     Brush::Paint(material) => after.material = material,
+                    Brush::Water(level) if f32::from(level) > height => after.water = level,
+                    Brush::Water(_) => {}
+                    Brush::Drain => after.water = DRY,
                 }
                 if before != after {
                     pending.push((x, z, before, after));
@@ -424,6 +475,18 @@ impl Terrain {
         }
         bounds
     }
+}
+
+fn read_water(cell: &[u8]) -> i16 {
+    if cell.len() == 3 {
+        DRY
+    } else {
+        i16::from_le_bytes([cell[3], cell[4]])
+    }
+}
+
+fn valid_water(level: i16) -> bool {
+    level == DRY || (MIN_HEIGHT as i16..=MAX_HEIGHT as i16).contains(&level)
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -554,6 +617,44 @@ mod tests {
         corrupt[18] = 255;
         std::fs::write(&path, corrupt).unwrap();
         assert!(Terrain::open_project(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn water_edits_cross_tiles_and_preserve_legacy_projects() {
+        let path = std::env::temp_dir().join(format!("worldpainter-water-{}", std::process::id()));
+        let mut legacy = TERRAIN_V1.to_vec();
+        legacy.extend(130_u32.to_le_bytes());
+        legacy.extend(1_u32.to_le_bytes());
+        for x in 0..130 {
+            legacy.extend(encode(if x == 129 { 80.0 } else { 60.0 }).to_le_bytes());
+            legacy.push(Material::Sand as u8);
+        }
+        std::fs::write(&path, legacy).unwrap();
+        let mut terrain = Terrain::open_project(&path).unwrap();
+        assert_eq!(terrain.water_level(127, 0), None);
+        terrain.begin_stroke();
+        terrain.dab(128.0, 0.5, 3, 1.0, Brush::Water(70)).unwrap();
+        terrain.finish_stroke();
+        assert_eq!(terrain.water_level(127, 0), Some(70));
+        assert_eq!(terrain.water_level(128, 0), Some(70));
+        assert_eq!(terrain.water_level(129, 0), None);
+        assert_eq!(terrain.material(128, 0), Some(Material::Sand));
+        assert_eq!(terrain.cell(128, 0).height, encode(60.0));
+        terrain.undo().unwrap();
+        assert_eq!(terrain.water_level(128, 0), None);
+        terrain.redo().unwrap();
+        terrain.begin_stroke();
+        terrain.dab(128.5, 0.5, 1, 1.0, Brush::Drain).unwrap();
+        terrain.finish_stroke();
+        assert_eq!(terrain.water_level(128, 0), None);
+        assert_eq!(terrain.water_level(127, 0), Some(70));
+        std::fs::remove_file(&path).unwrap();
+        terrain.save_project(&path).unwrap();
+        assert!(Terrain::open_project(&path)
+            .unwrap()
+            .cells()
+            .eq(terrain.cells()));
         std::fs::remove_file(path).unwrap();
     }
 

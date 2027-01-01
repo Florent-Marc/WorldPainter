@@ -174,6 +174,8 @@ impl Desktop {
                 (Tool::Smooth, "Smooth"),
                 (Tool::Flatten, "Flatten"),
                 (Tool::Paint, "Paint"),
+                (Tool::Water, "Water"),
+                (Tool::Drain, "Drain"),
             ] {
                 if ui
                     .selectable_label(self.brush.tool == tool, label)
@@ -231,7 +233,14 @@ impl Desktop {
                                 }
                             });
                     }
-                    Tool::Pan => {}
+                    Tool::Water => {
+                        ui.add(
+                            egui::DragValue::new(&mut self.brush.water_level)
+                                .range(MIN_HEIGHT as i16..=MAX_HEIGHT as i16)
+                                .prefix("Water Y "),
+                        );
+                    }
+                    Tool::Pan | Tool::Drain => {}
                 }
             }
             ui.separator();
@@ -263,7 +272,7 @@ impl Desktop {
             FileAction::Save => (
                 "Save terrain",
                 "Save new file",
-                "Use .wpt for heights and materials, or .png for heights only.",
+                "Use .wpt for heights, materials and water. PNG stores heights only.",
             ),
         };
         let mut open = true;

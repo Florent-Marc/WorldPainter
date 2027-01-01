@@ -35,6 +35,8 @@ pub enum Tool {
     Smooth,
     Flatten,
     Paint,
+    Water,
+    Drain,
 }
 
 #[derive(Clone, Copy)]
@@ -45,6 +47,7 @@ pub struct BrushSettings {
     pub blend: u32,
     pub target: f32,
     pub material: Material,
+    pub water_level: i16,
 }
 
 impl Default for BrushSettings {
@@ -56,6 +59,7 @@ impl Default for BrushSettings {
             blend: 65,
             target: 70.0,
             material: Material::Grass,
+            water_level: 63,
         }
     }
 }
@@ -65,7 +69,7 @@ impl Default for Map {
         Self {
             tiles: HashMap::new(),
             camera: Camera::default(),
-            terrain: Terrain::from_fn(SIZE as u32, SIZE as u32, |x, z| {
+            terrain: Terrain::from_fn_with_water(SIZE as u32, SIZE as u32, 63, |x, z| {
                 elevation(x as f32, z as f32)
             })
             .expect("valid demo dimensions"),
@@ -193,7 +197,7 @@ impl Map {
         let strength = match brush {
             Brush::Raise | Brush::Lower => settings.strength,
             Brush::Smooth | Brush::Flatten(_) => settings.blend as f32 / 100.0,
-            Brush::Paint(_) => 1.0,
+            Brush::Paint(_) | Brush::Water(_) | Brush::Drain => 1.0,
         };
         let start = self.last_dab.unwrap_or(point);
         let distance = (point - start).length();
@@ -252,6 +256,8 @@ impl Map {
             Tool::Smooth => Some(Brush::Smooth),
             Tool::Flatten => Some(Brush::Flatten(brush.target)),
             Tool::Paint => Some(Brush::Paint(brush.material)),
+            Tool::Water => Some(Brush::Water(brush.water_level)),
+            Tool::Drain => Some(Brush::Drain),
         };
         if let Some(operation) = operation {
             if response.drag_started_by(egui::PointerButton::Primary) || response.clicked() {
@@ -333,7 +339,20 @@ impl Map {
                 painter.text(
                     rect.left_bottom() + Vec2::new(12.0, -12.0),
                     egui::Align2::LEFT_BOTTOM,
-                    format!("X {:.0}   Z {:.0}   Y {:.0}", world.x, world.y, height),
+                    {
+                        let mut label = format!(
+                            "X {}   Z {}   Y {:.0}",
+                            world.x as u32, world.y as u32, height
+                        );
+                        if let Some(level) = self
+                            .terrain
+                            .water_level(world.x as u32, world.y as u32)
+                            .filter(|level| f32::from(*level) > height)
+                        {
+                            label.push_str(&format!("   Water Y {level}"));
+                        }
+                        label
+                    },
                     egui::FontId::monospace(13.0),
                     Color32::WHITE,
                 );
@@ -375,6 +394,19 @@ fn make_tile(ctx: &egui::Context, model: &Terrain, x: u32, z: u32, size: [u32; 2
             let px = x + column;
             let pz = z + row;
             let height = model.height(px, pz).unwrap();
+            if let Some(level) = model
+                .water_level(px, pz)
+                .filter(|level| f32::from(*level) > height)
+            {
+                let depth = (f32::from(level) - height).clamp(0.0, 40.0);
+                terrain.push(Color32::from_rgb(
+                    28,
+                    (115.0 - depth).round() as u8,
+                    (145.0 - depth).round() as u8,
+                ));
+                contours.push(Color32::TRANSPARENT);
+                continue;
+            }
             let east = model.height(px + 1, pz).unwrap_or(height);
             let north = model.height(px, pz.saturating_sub(1)).unwrap_or(height);
             let base = match model.material(px, pz).unwrap() {
@@ -384,7 +416,6 @@ fn make_tile(ctx: &egui::Context, model: &Terrain, x: u32, z: u32, size: [u32; 2
                 Material::Sand => [200.0, 179.0, 125.0],
                 Material::Gravel => [126.0, 117.0, 111.0],
                 Material::Automatic => match height {
-                    h if h < 63.0 => [28.0, 88.0, 113.0],
                     h if h < 66.0 => [151.0, 143.0, 101.0],
                     h if h < 100.0 => [72.0, 113.0, 78.0],
                     h if h < 130.0 => [95.0, 130.0, 89.0],

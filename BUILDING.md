@@ -143,3 +143,9 @@ changing heights. Use **Automatic** to restore elevation-based colour.
 Use **Open…** and **Save…** with a `.wpt` path to preserve both terrain
 heights and painted materials in the Rust prototype. PNG stays a
 heightmap format. Undo history is kept for the editing session.
+
+**Water** paints a horizontal water level where the ground is lower than
+the selected Y. **Drain** clears water in the brush area. Both support
+undo and redo and leave the underlying terrain unchanged.
+The new `.wpt` format stores water alongside heights and materials.
+Older `.wpt` files open as dry terrain. PNG continues to store only heights.
