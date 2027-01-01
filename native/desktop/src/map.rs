@@ -2,9 +2,8 @@ use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, Texture
 
 use std::collections::HashMap;
 use std::path::Path;
-use worldpainter_terrain_core::{Bounds, Brush, Terrain};
+use worldpainter_terrain_core::{Bounds, Brush, Material, Terrain, TILE_SIZE};
 
-const TILE: usize = 128;
 const SIZE: f32 = 512.0;
 const ROAD: &[(f32, f32)] = &[
     (0.0, 382.0),
@@ -33,6 +32,9 @@ pub enum Tool {
     Pan,
     Raise,
     Lower,
+    Smooth,
+    Flatten,
+    Paint,
 }
 
 #[derive(Clone, Copy)]
@@ -40,6 +42,9 @@ pub struct BrushSettings {
     pub tool: Tool,
     pub radius: u32,
     pub strength: f32,
+    pub blend: u32,
+    pub target: f32,
+    pub material: Material,
 }
 
 impl Default for BrushSettings {
@@ -48,6 +53,9 @@ impl Default for BrushSettings {
             tool: Tool::Pan,
             radius: 16,
             strength: 8.0,
+            blend: 65,
+            target: 70.0,
+            material: Material::Grass,
         }
     }
 }
@@ -111,8 +119,12 @@ impl Map {
         };
     }
 
-    pub fn open_png(&mut self, path: &Path) -> Result<(), String> {
-        let terrain = Terrain::open_png(path).map_err(|error| error.to_string())?;
+    pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        let terrain = if is_project(path)? {
+            Terrain::open_project(path).map_err(|error| error.to_string())?
+        } else {
+            Terrain::open_png(path).map_err(|error| error.to_string())?
+        };
         self.terrain = terrain;
         self.tiles.clear();
         self.demo = false;
@@ -121,11 +133,17 @@ impl Map {
         Ok(())
     }
 
-    pub fn save_png(&mut self, path: &Path) -> Result<(), String> {
+    pub fn save(&mut self, path: &Path) -> Result<(), String> {
         self.finish_stroke();
-        self.terrain
-            .save_png(path)
-            .map_err(|error| error.to_string())
+        if is_project(path)? {
+            self.terrain
+                .save_project(path)
+                .map_err(|error| error.to_string())
+        } else {
+            self.terrain
+                .save_png(path)
+                .map_err(|error| error.to_string())
+        }
     }
 
     pub fn can_undo(&self) -> bool {
@@ -154,10 +172,10 @@ impl Map {
 
     fn invalidate(&mut self, bounds: Bounds) {
         // Shading also depends on the neighbouring sample.
-        let min_x = bounds.min_x.saturating_sub(1) / TILE as u32;
-        let min_z = bounds.min_z.saturating_sub(1) / TILE as u32;
-        let max_x = (bounds.max_x + 1) / TILE as u32;
-        let max_z = (bounds.max_z + 1) / TILE as u32;
+        let min_x = bounds.min_x.saturating_sub(1) / TILE_SIZE;
+        let min_z = bounds.min_z.saturating_sub(1) / TILE_SIZE;
+        let max_x = (bounds.max_x + 1) / TILE_SIZE;
+        let max_z = (bounds.max_z + 1) / TILE_SIZE;
         for z in min_z..=max_z {
             for x in min_x..=max_x {
                 self.tiles.remove(&(x, z));
@@ -172,6 +190,11 @@ impl Map {
             self.last_dab = None;
             return;
         }
+        let strength = match brush {
+            Brush::Raise | Brush::Lower => settings.strength,
+            Brush::Smooth | Brush::Flatten(_) => settings.blend as f32 / 100.0,
+            Brush::Paint(_) => 1.0,
+        };
         let start = self.last_dab.unwrap_or(point);
         let distance = (point - start).length();
         let spacing = (settings.radius as f32 / 3.0).max(1.0);
@@ -186,9 +209,9 @@ impl Map {
             } else {
                 point
             };
-            if let Some(bounds) =
-                self.terrain
-                    .dab(at.x, at.y, settings.radius, settings.strength, brush)
+            if let Some(bounds) = self
+                .terrain
+                .dab(at.x, at.y, settings.radius, strength, brush)
             {
                 self.invalidate(bounds);
             }
@@ -222,12 +245,15 @@ impl Map {
             }
         }
         let scale = self.camera.zoom * fit;
-        if brush.tool != Tool::Pan {
-            let direction = if brush.tool == Tool::Raise {
-                Brush::Raise
-            } else {
-                Brush::Lower
-            };
+        let operation = match brush.tool {
+            Tool::Pan => None,
+            Tool::Raise => Some(Brush::Raise),
+            Tool::Lower => Some(Brush::Lower),
+            Tool::Smooth => Some(Brush::Smooth),
+            Tool::Flatten => Some(Brush::Flatten(brush.target)),
+            Tool::Paint => Some(Brush::Paint(brush.material)),
+        };
+        if let Some(operation) = operation {
             if response.drag_started_by(egui::PointerButton::Primary) || response.clicked() {
                 self.terrain.begin_stroke();
                 self.last_dab = None;
@@ -237,7 +263,7 @@ impl Map {
                     self.draw_stroke(
                         self.camera.from_screen(origin, cursor, scale),
                         brush,
-                        direction,
+                        operation,
                     );
                 }
             }
@@ -246,11 +272,11 @@ impl Map {
             }
         }
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        for z in 0..depth.div_ceil(TILE as u32) {
-            for x in 0..width.div_ceil(TILE as u32) {
-                let px = x * TILE as u32;
-                let pz = z * TILE as u32;
-                let size = [(width - px).min(TILE as u32), (depth - pz).min(TILE as u32)];
+        for z in 0..depth.div_ceil(TILE_SIZE) {
+            for x in 0..width.div_ceil(TILE_SIZE) {
+                let px = x * TILE_SIZE;
+                let pz = z * TILE_SIZE;
+                let size = [(width - px).min(TILE_SIZE), (depth - pz).min(TILE_SIZE)];
                 let min = self
                     .camera
                     .to_screen(origin, Vec2::new(px as f32, pz as f32), scale);
@@ -316,6 +342,20 @@ impl Map {
     }
 }
 
+fn is_project(path: &Path) -> Result<bool, String> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    if extension.eq_ignore_ascii_case("wpt") {
+        Ok(true)
+    } else if extension.eq_ignore_ascii_case("png") {
+        Ok(false)
+    } else {
+        Err("Use a .wpt terrain project or a .png heightmap.".to_owned())
+    }
+}
+
 fn elevation(x: f32, y: f32) -> f32 {
     let valley = 83.0 + 29.0 * (x / 69.0).sin() + 0.20 * x;
     let ridge = (-(x - 340.0).powi(2) / 75_000.0 - (y - 125.0).powi(2) / 14_000.0).exp();
@@ -337,14 +377,21 @@ fn make_tile(ctx: &egui::Context, model: &Terrain, x: u32, z: u32, size: [u32; 2
             let height = model.height(px, pz).unwrap();
             let east = model.height(px + 1, pz).unwrap_or(height);
             let north = model.height(px, pz.saturating_sub(1)).unwrap_or(height);
-            let base = match height {
-                h if h < 63.0 => [28.0, 88.0, 113.0],
-                h if h < 66.0 => [151.0, 143.0, 101.0],
-                h if h < 100.0 => [72.0, 113.0, 78.0],
-                h if h < 130.0 => [95.0, 130.0, 89.0],
-                h if h < 158.0 => [136.0, 142.0, 105.0],
-                h if h < 180.0 => [170.0, 163.0, 140.0],
-                _ => [206.0, 207.0, 191.0],
+            let base = match model.material(px, pz).unwrap() {
+                Material::Grass => [72.0, 113.0, 78.0],
+                Material::Dirt => [128.0, 89.0, 62.0],
+                Material::Stone => [146.0, 151.0, 153.0],
+                Material::Sand => [200.0, 179.0, 125.0],
+                Material::Gravel => [126.0, 117.0, 111.0],
+                Material::Automatic => match height {
+                    h if h < 63.0 => [28.0, 88.0, 113.0],
+                    h if h < 66.0 => [151.0, 143.0, 101.0],
+                    h if h < 100.0 => [72.0, 113.0, 78.0],
+                    h if h < 130.0 => [95.0, 130.0, 89.0],
+                    h if h < 158.0 => [136.0, 142.0, 105.0],
+                    h if h < 180.0 => [170.0, 163.0, 140.0],
+                    _ => [206.0, 207.0, 191.0],
+                },
             };
             let shade = (0.97 + (north - height + east - height) * 0.14).clamp(0.62, 1.32);
             let [r, g, b] = base.map(|value| (value * shade).clamp(0.0, 255.0) as u8);

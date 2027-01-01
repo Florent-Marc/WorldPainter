@@ -7,6 +7,7 @@ use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
 use map::{BrushSettings, Map, Tool};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use worldpainter_terrain_core::{Material, MAX_HEIGHT, MIN_HEIGHT};
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
 const HIGHLIGHT: Color32 = Color32::from_rgb(125, 219, 180);
@@ -155,12 +156,12 @@ impl Desktop {
 
     fn terrain_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Open PNG…").clicked() {
+            if ui.button("Open…").clicked() {
                 self.file_action = Some(FileAction::Open);
                 self.file_error = None;
                 self.file_path.clear();
             }
-            if ui.button("Save PNG…").clicked() {
+            if ui.button("Save…").clicked() {
                 self.file_action = Some(FileAction::Save);
                 self.file_error = None;
                 self.file_path.clear();
@@ -170,6 +171,9 @@ impl Desktop {
                 (Tool::Pan, "Pan"),
                 (Tool::Raise, "Raise"),
                 (Tool::Lower, "Lower"),
+                (Tool::Smooth, "Smooth"),
+                (Tool::Flatten, "Flatten"),
+                (Tool::Paint, "Paint"),
             ] {
                 if ui
                     .selectable_label(self.brush.tool == tool, label)
@@ -185,11 +189,50 @@ impl Desktop {
                         .range(1..=128)
                         .prefix("Radius "),
                 );
-                ui.add(
-                    egui::DragValue::new(&mut self.brush.strength)
-                        .range(0.5..=64.0)
-                        .prefix("Strength "),
-                );
+                match self.brush.tool {
+                    Tool::Raise | Tool::Lower => {
+                        ui.add(
+                            egui::DragValue::new(&mut self.brush.strength)
+                                .range(0.5..=64.0)
+                                .prefix("Strength "),
+                        );
+                    }
+                    Tool::Smooth | Tool::Flatten => {
+                        ui.add(
+                            egui::DragValue::new(&mut self.brush.blend)
+                                .range(1..=100)
+                                .suffix("%"),
+                        );
+                        if self.brush.tool == Tool::Flatten {
+                            ui.add(
+                                egui::DragValue::new(&mut self.brush.target)
+                                    .range(MIN_HEIGHT..=MAX_HEIGHT)
+                                    .prefix("Y "),
+                            );
+                        }
+                    }
+                    Tool::Paint => {
+                        egui::ComboBox::from_id_salt("paint-material")
+                            .selected_text(format!("{:?}", self.brush.material))
+                            .show_ui(ui, |ui| {
+                                for material in [
+                                    Material::Automatic,
+                                    Material::Grass,
+                                    Material::Dirt,
+                                    Material::Stone,
+                                    Material::Sand,
+                                    Material::Gravel,
+                                ] {
+                                    ui.selectable_value(
+                                        &mut self.brush.material,
+                                        material,
+                                        format!("{material:?}"),
+                                    );
+                                }
+                            });
+                    }
+                    Tool::Pan => {}
+                }
             }
             ui.separator();
             if ui
@@ -213,14 +256,14 @@ impl Desktop {
         };
         let (title, label, help) = match action {
             FileAction::Open => (
-                "Open heightmap",
+                "Open terrain",
                 "Replace terrain",
-                "Opening a PNG replaces the current terrain and its edit history.",
+                "Open a .wpt or .png. This replaces the current terrain and its edit history.",
             ),
             FileAction::Save => (
-                "Save heightmap",
-                "Save new PNG",
-                "Saves a 16-bit grayscale PNG to a new file.",
+                "Save terrain",
+                "Save new file",
+                "Use .wpt for heights and materials, or .png for heights only.",
             ),
         };
         let mut open = true;
@@ -231,7 +274,7 @@ impl Desktop {
                 ui.label(help);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.file_path)
-                        .hint_text("PNG file path")
+                        .hint_text("Terrain file path")
                         .desired_width(325.0),
                 );
                 if ui
@@ -240,8 +283,8 @@ impl Desktop {
                 {
                     let path = Path::new(self.file_path.trim());
                     let result = match action {
-                        FileAction::Open => self.map.open_png(path),
-                        FileAction::Save => self.map.save_png(path),
+                        FileAction::Open => self.map.open(path),
+                        FileAction::Save => self.map.save(path),
                     };
                     match result {
                         Ok(()) => self.file_action = None,
@@ -419,7 +462,7 @@ impl TabViewer for Tabs<'_> {
                 ui.colored_label(Color32::from_rgb(245, 204, 139), "Amber · road");
                 ui.separator();
                 ui.label(
-                    "Use Pan to move the map. Scroll to zoom. Raise and Lower edit the terrain.",
+                    "Use Pan to move the map and scroll to zoom. Switch tools to edit the terrain.",
                 );
             }
         }

@@ -1,12 +1,14 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{BufReader, Cursor, Write};
+use std::io::{self, BufReader, Cursor, Read, Write};
 use std::path::Path;
 
 use image::{DynamicImage, ImageBuffer, ImageFormat, ImageReader, Luma};
 
 pub const MIN_HEIGHT: f32 = -64.0;
 pub const MAX_HEIGHT: f32 = 320.0;
+pub const TILE_SIZE: u32 = 128;
+const TERRAIN_MAGIC: [u8; 8] = *b"WPTILE01";
 const MAX_SIDE: u32 = 2048;
 const UNDO_CELLS: usize = 2048 * 2048;
 
@@ -27,17 +29,58 @@ impl Bounds {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Material {
+    #[default]
+    Automatic,
+    Grass,
+    Dirt,
+    Stone,
+    Sand,
+    Gravel,
+}
+
+impl Material {
+    fn from_byte(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Automatic),
+            1 => Some(Self::Grass),
+            2 => Some(Self::Dirt),
+            3 => Some(Self::Stone),
+            4 => Some(Self::Sand),
+            5 => Some(Self::Gravel),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Brush {
     Raise,
     Lower,
+    Smooth,
+    Flatten(f32),
+    Paint(Material),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Cell {
+    height: u16,
+    material: Material,
+}
+
+struct Tile {
+    width: u32,
+    cells: Vec<Cell>,
 }
 
 pub struct Terrain {
     width: u32,
     depth: u32,
-    heights: Vec<u16>,
-    stroke: Option<HashMap<usize, u16>>,
+    tiles_wide: u32,
+    tiles: Vec<Tile>,
+    stroke: Option<HashMap<usize, Cell>>,
     undo: VecDeque<Vec<Change>>,
     redo: Vec<Vec<Change>>,
     undo_cells: usize,
@@ -45,8 +88,8 @@ pub struct Terrain {
 
 struct Change {
     index: usize,
-    before: u16,
-    after: u16,
+    before: Cell,
+    after: Cell,
 }
 
 impl Terrain {
@@ -58,25 +101,70 @@ impl Terrain {
         if width == 0 || depth == 0 || width > MAX_SIDE || depth > MAX_SIDE {
             return None;
         }
-        let mut heights = Vec::with_capacity((width * depth) as usize);
-        for z in 0..depth {
-            for x in 0..width {
-                heights.push(encode(height(x, z)));
-            }
-        }
-        Some(Self::from_samples(width, depth, heights))
+        Some(Self::from_cells(width, depth, |x, z| Cell {
+            height: encode(height(x, z)),
+            material: Material::Automatic,
+        }))
     }
 
     fn from_samples(width: u32, depth: u32, heights: Vec<u16>) -> Self {
+        Self::from_cells(width, depth, |x, z| Cell {
+            height: heights[(z * width + x) as usize],
+            material: Material::Automatic,
+        })
+    }
+
+    fn from_cells(width: u32, depth: u32, mut sample: impl FnMut(u32, u32) -> Cell) -> Self {
+        let tiles_wide = width.div_ceil(TILE_SIZE);
+        let mut tiles = Vec::new();
+        for tz in 0..depth.div_ceil(TILE_SIZE) {
+            for tx in 0..tiles_wide {
+                let x = tx * TILE_SIZE;
+                let z = tz * TILE_SIZE;
+                let tile_width = (width - x).min(TILE_SIZE);
+                let tile_depth = (depth - z).min(TILE_SIZE);
+                let mut cells = Vec::with_capacity((tile_width * tile_depth) as usize);
+                for row in z..z + tile_depth {
+                    for column in x..x + tile_width {
+                        cells.push(sample(column, row));
+                    }
+                }
+                tiles.push(Tile {
+                    width: tile_width,
+                    cells,
+                });
+            }
+        }
         Self {
             width,
             depth,
-            heights,
+            tiles_wide,
+            tiles,
             stroke: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
             undo_cells: 0,
         }
+    }
+
+    fn location(&self, x: u32, z: u32) -> (usize, usize) {
+        let tile = ((z / TILE_SIZE) * self.tiles_wide + x / TILE_SIZE) as usize;
+        let cell = ((z % TILE_SIZE) * self.tiles[tile].width + x % TILE_SIZE) as usize;
+        (tile, cell)
+    }
+
+    fn cell(&self, x: u32, z: u32) -> Cell {
+        let (tile, cell) = self.location(x, z);
+        self.tiles[tile].cells[cell]
+    }
+
+    fn write_cell(&mut self, x: u32, z: u32, value: Cell) {
+        let (tile, cell) = self.location(x, z);
+        self.tiles[tile].cells[cell] = value;
+    }
+
+    fn cells(&self) -> impl Iterator<Item = Cell> + '_ {
+        (0..self.depth).flat_map(move |z| (0..self.width).map(move |x| self.cell(x, z)))
     }
 
     pub fn width(&self) -> u32 {
@@ -88,10 +176,62 @@ impl Terrain {
 
     pub fn height(&self, x: u32, z: u32) -> Option<f32> {
         if x < self.width && z < self.depth {
-            Some(decode(self.heights[(z * self.width + x) as usize]))
+            Some(decode(self.cell(x, z).height))
         } else {
             None
         }
+    }
+
+    pub fn material(&self, x: u32, z: u32) -> Option<Material> {
+        (x < self.width && z < self.depth).then(|| self.cell(x, z).material)
+    }
+
+    pub fn open_project(path: &Path) -> io::Result<Self> {
+        let mut reader = BufReader::new(File::open(path)?);
+        let mut header = [0; 16];
+        reader.read_exact(&mut header)?;
+        let width = u32::from_le_bytes(header[8..12].try_into().unwrap());
+        let depth = u32::from_le_bytes(header[12..16].try_into().unwrap());
+        if header[..8] != TERRAIN_MAGIC
+            || !(1..=MAX_SIDE).contains(&width)
+            || !(1..=MAX_SIDE).contains(&depth)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid Rust terrain project header",
+            ));
+        }
+        let mut data = vec![0; (width * depth * 3) as usize];
+        reader.read_exact(&mut data)?;
+        if reader.read(&mut [0])? != 0
+            || data
+                .chunks_exact(3)
+                .any(|cell| Material::from_byte(cell[2]).is_none())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid Rust terrain project data",
+            ));
+        }
+        Ok(Self::from_cells(width, depth, |x, z| {
+            let offset = ((z * width + x) * 3) as usize;
+            Cell {
+                height: u16::from_le_bytes([data[offset], data[offset + 1]]),
+                material: Material::from_byte(data[offset + 2]).unwrap(),
+            }
+        }))
+    }
+
+    pub fn save_project(&self, path: &Path) -> io::Result<()> {
+        let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 3) as usize);
+        bytes.extend(TERRAIN_MAGIC);
+        bytes.extend(self.width.to_le_bytes());
+        bytes.extend(self.depth.to_le_bytes());
+        for cell in self.cells() {
+            bytes.extend(cell.height.to_le_bytes());
+            bytes.push(cell.material as u8);
+        }
+        write_new(path, &bytes)
     }
 
     pub fn open_png(path: &Path) -> Result<Self, image::ImageError> {
@@ -126,17 +266,15 @@ impl Terrain {
     }
 
     pub fn save_png(&self, path: &Path) -> Result<(), image::ImageError> {
-        let pixels =
-            ImageBuffer::<Luma<u16>, _>::from_raw(self.width, self.depth, self.heights.clone())
-                .expect("terrain samples match its dimensions");
+        let pixels = ImageBuffer::<Luma<u16>, _>::from_raw(
+            self.width,
+            self.depth,
+            self.cells().map(|cell| cell.height).collect(),
+        )
+        .expect("terrain samples match its dimensions");
         let mut encoded = Cursor::new(Vec::new());
         DynamicImage::ImageLuma16(pixels).write_to(&mut encoded, ImageFormat::Png)?;
-        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-        if let Err(error) = file.write_all(encoded.get_ref()) {
-            drop(file);
-            let _ = std::fs::remove_file(path);
-            return Err(error.into());
-        }
+        write_new(path, encoded.get_ref())?;
         Ok(())
     }
 
@@ -153,11 +291,12 @@ impl Terrain {
         strength: f32,
         brush: Brush,
     ) -> Option<Bounds> {
-        let stroke = self.stroke.as_mut()?;
+        self.stroke.as_ref()?;
         if !x.is_finite()
             || !z.is_finite()
             || !strength.is_finite()
             || strength <= 0.0
+            || matches!(brush, Brush::Flatten(target) if !target.is_finite())
             || !(1..=128).contains(&radius)
         {
             return None;
@@ -167,29 +306,59 @@ impl Terrain {
         let x_max = ((x + r).ceil() as i32).min(self.width as i32 - 1);
         let z_min = ((z - r).floor() as i32).max(0);
         let z_max = ((z + r).ceil() as i32).min(self.depth as i32 - 1);
-        let delta = if brush == Brush::Raise {
-            strength
-        } else {
-            -strength
-        };
-        let mut bounds = None;
+        // Collect the dab before writing any cells so smoothing reads one consistent neighbourhood.
+        let mut pending = Vec::new();
         for row in z_min..=z_max {
             for column in x_min..=x_max {
                 let falloff = 1.0 - (x - (column as f32 + 0.5)).hypot(z - (row as f32 + 0.5)) / r;
                 if falloff <= 0.0 {
                     continue;
                 }
-                let index = row as usize * self.width as usize + column as usize;
-                let before = self.heights[index];
-                let after = encode(decode(before) + falloff * delta);
+                let (x, z) = (column as u32, row as u32);
+                let before = self.cell(x, z);
+                let mut after = before;
+                let height = decode(before.height);
+                let mix = strength.min(1.0) * falloff;
+                match brush {
+                    Brush::Raise => after.height = encode(height + falloff * strength),
+                    Brush::Lower => after.height = encode(height - falloff * strength),
+                    Brush::Smooth => {
+                        after.height = encode(height + (self.average(x, z) - height) * mix)
+                    }
+                    Brush::Flatten(target) => {
+                        after.height =
+                            encode(height + (target.clamp(MIN_HEIGHT, MAX_HEIGHT) - height) * mix)
+                    }
+                    Brush::Paint(material) => after.material = material,
+                }
                 if before != after {
-                    stroke.entry(index).or_insert(before);
-                    self.heights[index] = after;
-                    include(&mut bounds, column as u32, row as u32);
+                    pending.push((x, z, before, after));
                 }
             }
         }
+        let mut bounds = None;
+        for (x, z, before, after) in pending {
+            self.stroke
+                .as_mut()
+                .unwrap()
+                .entry((z * self.width + x) as usize)
+                .or_insert(before);
+            self.write_cell(x, z, after);
+            include(&mut bounds, x, z);
+        }
         bounds
+    }
+
+    fn average(&self, x: u32, z: u32) -> f32 {
+        let mut sum = 0.0;
+        let mut count = 0;
+        for row in z.saturating_sub(1)..=(z + 1).min(self.depth - 1) {
+            for column in x.saturating_sub(1)..=(x + 1).min(self.width - 1) {
+                sum += decode(self.cell(column, row).height);
+                count += 1;
+            }
+        }
+        sum / count as f32
     }
 
     pub fn finish_stroke(&mut self) {
@@ -199,7 +368,7 @@ impl Terrain {
         let changes: Vec<_> = stroke
             .into_iter()
             .filter_map(|(index, before)| {
-                let after = self.heights[index];
+                let after = self.cell(index as u32 % self.width, index as u32 / self.width);
                 (before != after).then_some(Change {
                     index,
                     before,
@@ -246,15 +415,25 @@ impl Terrain {
     fn apply(&mut self, changes: &[Change], forward: bool) -> Option<Bounds> {
         let mut bounds = None;
         for change in changes {
-            self.heights[change.index] = if forward { change.after } else { change.before };
-            include(
-                &mut bounds,
+            let (x, z) = (
                 change.index as u32 % self.width,
                 change.index as u32 / self.width,
             );
+            self.write_cell(x, z, if forward { change.after } else { change.before });
+            include(&mut bounds, x, z);
         }
         bounds
     }
+}
+
+fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(error) = file.write_all(bytes) {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn include(bounds: &mut Option<Bounds>, x: u32, z: u32) {
@@ -283,7 +462,7 @@ mod tests {
     #[test]
     fn grouped_brush_edits_restore_exact_samples_and_clear_redo_on_new_edit() {
         let mut terrain = Terrain::from_fn(11, 6, |_, _| 70.0).unwrap();
-        let original = terrain.heights.clone();
+        let original = terrain.cells().collect::<Vec<_>>();
         terrain.begin_stroke();
         assert_eq!(
             terrain.dab(0.5, 0.5, 3, 10.0, Brush::Raise).unwrap().min_x,
@@ -291,19 +470,91 @@ mod tests {
         );
         terrain.dab(1.5, 0.5, 3, 10.0, Brush::Raise);
         terrain.finish_stroke();
-        let raised = terrain.heights.clone();
+        let raised = terrain.cells().collect::<Vec<_>>();
         assert!(terrain.height(0, 0).unwrap() > 80.0);
         assert!(terrain.undo().is_some());
-        assert_eq!(terrain.heights, original);
+        assert_eq!(terrain.cells().collect::<Vec<_>>(), original);
         assert!(terrain.undo().is_none());
         assert!(terrain.redo().is_some());
-        assert_eq!(terrain.heights, raised);
+        assert_eq!(terrain.cells().collect::<Vec<_>>(), raised);
         terrain.undo();
         terrain.begin_stroke();
         terrain.dab(3.5, 3.5, 2, 10.0, Brush::Lower);
         terrain.finish_stroke();
         assert!(!terrain.can_redo());
         assert!(terrain.height(3, 3).unwrap() < 65.0);
+    }
+
+    #[test]
+    fn smooth_and_flatten_work_across_partial_tiles_and_undo_atomically() {
+        let mut terrain =
+            Terrain::from_fn(
+                130,
+                130,
+                |x, z| if x == 127 && z == 127 { 97.0 } else { 70.0 },
+            )
+            .unwrap();
+        assert_eq!(
+            terrain
+                .tiles
+                .iter()
+                .map(|tile| tile.cells.len())
+                .collect::<Vec<_>>(),
+            vec![16384, 256, 256, 4]
+        );
+        let original: Vec<_> = terrain.cells().collect();
+        terrain.begin_stroke();
+        let bounds = terrain.dab(128.0, 128.0, 5, 1.0, Brush::Smooth).unwrap();
+        terrain.finish_stroke();
+        assert!(bounds.min_x < TILE_SIZE && bounds.max_x >= TILE_SIZE);
+        assert!(bounds.min_z < TILE_SIZE && bounds.max_z >= TILE_SIZE);
+        let left = terrain.height(128, 127).unwrap();
+        let right = terrain.height(127, 128).unwrap();
+        assert!(left > 72.0 && left == right);
+        assert!(terrain.height(127, 127).unwrap() < 80.0);
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(original.iter().copied()));
+        terrain.begin_stroke();
+        terrain
+            .dab(128.5, 128.5, 2, 1.0, Brush::Flatten(85.0))
+            .unwrap();
+        terrain.finish_stroke();
+        assert!((terrain.height(128, 128).unwrap() - 85.0).abs() < 0.004);
+        assert_eq!(terrain.height(130, 128), None);
+    }
+
+    #[test]
+    fn painted_materials_roundtrip_and_undo_without_changing_heights() {
+        let mut terrain = Terrain::from_fn(132, 7, |x, z| x as f32 * 0.3 + z as f32).unwrap();
+        let original: Vec<_> = terrain.cells().collect();
+        terrain.begin_stroke();
+        terrain
+            .dab(128.0, 3.5, 3, 1.0, Brush::Paint(Material::Sand))
+            .unwrap();
+        terrain.finish_stroke();
+        assert_eq!(terrain.material(127, 3), Some(Material::Sand));
+        assert_eq!(terrain.material(128, 3), Some(Material::Sand));
+        assert!(terrain
+            .cells()
+            .zip(&original)
+            .all(|(edited, old)| edited.height == old.height));
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(original.iter().copied()));
+        terrain.redo().unwrap();
+
+        let path = std::env::temp_dir().join(format!(
+            "worldpainter-terrain-paint-{}.wpt",
+            std::process::id()
+        ));
+        terrain.save_project(&path).unwrap();
+        let reloaded = Terrain::open_project(&path).unwrap();
+        assert!(reloaded.cells().eq(terrain.cells()));
+        assert!(terrain.save_project(&path).is_err());
+        let mut corrupt = std::fs::read(&path).unwrap();
+        corrupt[18] = 255;
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(Terrain::open_project(&path).is_err());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -316,7 +567,7 @@ mod tests {
         let path = directory.join("terrain.png");
         terrain.save_png(&path).unwrap();
         let restored = Terrain::open_png(&path).unwrap();
-        assert_eq!(restored.heights, terrain.heights);
+        assert!(restored.cells().eq(terrain.cells()));
         assert!(terrain.save_png(&path).is_err());
         let path8 = directory.join("8bit.png");
         image::GrayImage::from_raw(2, 1, vec![14, 255])

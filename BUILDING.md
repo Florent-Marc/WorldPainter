@@ -120,12 +120,12 @@ Minecraft export or connection to the Swing application.
 The desktop now uses the separate `native/terrain-core` crate for height
 storage, PNG heightmaps and brush history. This crate has no UI dependency.
 
-- **Open PNG…** accepts grayscale or colour PNGs up to 2048 × 2048.
+- **Open…** with a PNG path accepts grayscale or colour PNGs up to 2048 × 2048.
   Eight-bit grayscale values map directly to heights 0–255. Sixteen-bit
   values span Y −64 to 320 and preserve all sample values on round-trip.
 - Choose **Raise** or **Lower**, set radius and strength, and click or
   drag. Each stroke is one step in **Undo** and **Redo**.
-- **Save PNG…** writes a new 16-bit grayscale PNG. Existing files are
+- **Save…** with a PNG path writes a new 16-bit grayscale PNG. Existing files are
   preserved. Use an absolute path in the file dialog.
 
 Run the standalone terrain tests from the repository root.
@@ -133,3 +133,13 @@ Run the standalone terrain tests from the repository root.
 ```sh
 cargo test --locked --manifest-path native/terrain-core/Cargo.toml
 ```
+
+The terrain model stores heights and material IDs in 128 × 128 tiles.
+**Smooth** averages neighbouring heights across tile boundaries.
+**Flatten** moves the terrain toward the chosen Y level, with the
+percentage controlling blending. **Paint** applies a material without
+changing heights. Use **Automatic** to restore elevation-based colour.
+
+Use **Open…** and **Save…** with a `.wpt` path to preserve both terrain
+heights and painted materials in the Rust prototype. PNG stays a
+heightmap format. Undo history is kept for the editing session.
