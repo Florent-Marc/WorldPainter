@@ -1,0 +1,53 @@
+name: Publish master prerelease
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Compile and package WorldPainter
+        working-directory: WorldPainter
+        run: mvn -B -ntp -pl WPGUI -am -Pstandalone clean package -DskipTests
+      - uses: actions/upload-artifact@v5
+        with:
+          name: WorldPainter-java17
+          path: WorldPainter/WPGUI/target/WorldPainter.jar
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: WorldPainter-java17
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="master-${GITHUB_RUN_ID}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create "$tag" WorldPainter.jar \
+            --target "$GITHUB_SHA" --title "Master ${GITHUB_SHA:0:12}" \
+            --prerelease --latest=false \
+            --notes "Automated build of commit $GITHUB_SHA. Run the downloaded JAR with Java 17: \`java -jar WorldPainter.jar\`."

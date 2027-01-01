@@ -1,0 +1,10 @@
+{
+  "name": "WorldPainter",
+  "version": "${project.version}",
+  "classes": [
+    "org.pepsoft.worldpainter.DefaultPlugin",
+    "org.pepsoft.worldpainter.platforms.JavaPlatformProvider",
+    "org.pepsoft.worldpainter.DefaultCustomObjectProvider",
+    "org.pepsoft.worldpainter.layers.DefaultLayerEditorProvider"
+  ]
+}
