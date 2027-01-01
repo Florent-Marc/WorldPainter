@@ -112,8 +112,8 @@ to open Layers in a separate window or **Auto-hide** to reveal the palette
 from the right edge on hover. **Dock palette** brings it back. The layout
 and layer visibility are saved under the prototype's own application name.
 
-The prototype uses locally generated terrain and has no `.world` import,
-Minecraft export or connection to the Swing application.
+The prototype starts with locally generated terrain and runs separately
+from Swing. It does not import Java `.world` projects.
 
 ### Rust terrain editing
 
@@ -155,3 +155,16 @@ terrain. **Automatic** clears the painted biome for the selected area.
 Toggle **Painted biomes** in the Layers palette to inspect the relief.
 The `.wpt` format stores painted biomes. Earlier projects load with
 automatic biomes. This editor overlay does not generate Minecraft biomes.
+
+### Minecraft export from Rust
+
+Choose **Export Minecraft…** and enter a new world folder inside Minecraft
+Java's `saves` directory. This writes Java Edition 1.20.4 Anvil regions and
+`level.dat` in the background. Existing folders are preserved.
+
+The export includes surface materials, heights, water, and painted
+biomes. Minecraft stores one biome per 4 × 4 × 4 cell, so the exporter samples
+the centre of each 4 × 4 area and repeats that biome vertically. The world
+opens in Creative and generates void outside the exported map. Roads,
+vegetation, structures, entities and Minecraft's native terrain features
+are omitted.

@@ -154,6 +154,11 @@ impl Map {
         }
     }
 
+    pub fn export_snapshot(&mut self) -> Terrain {
+        self.finish_stroke();
+        self.terrain.export_snapshot()
+    }
+
     pub fn can_undo(&self) -> bool {
         self.terrain.can_undo()
     }

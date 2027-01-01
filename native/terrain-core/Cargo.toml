@@ -6,4 +6,5 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png"] }

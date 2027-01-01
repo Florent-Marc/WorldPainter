@@ -7,6 +7,7 @@ use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
 use map::{BrushSettings, Map, Tool};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{Biome, Material, MAX_HEIGHT, MIN_HEIGHT};
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -119,6 +120,7 @@ struct Settings {
 enum FileAction {
     Open,
     Save,
+    Export,
 }
 
 struct Desktop {
@@ -129,6 +131,8 @@ struct Desktop {
     file_action: Option<FileAction>,
     file_path: String,
     file_error: Option<String>,
+    export_job: Option<Receiver<Result<(), String>>>,
+    export_status: Option<String>,
 }
 
 impl Desktop {
@@ -149,6 +153,8 @@ impl Desktop {
             file_action: None,
             file_path: String::new(),
             file_error: None,
+            export_job: None,
+            export_status: None,
         }
     }
 
@@ -158,7 +164,7 @@ impl Desktop {
     }
 
     fn terrain_toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui.button("Open…").clicked() {
                 self.file_action = Some(FileAction::Open);
                 self.file_error = None;
@@ -166,6 +172,17 @@ impl Desktop {
             }
             if ui.button("Save…").clicked() {
                 self.file_action = Some(FileAction::Save);
+                self.file_error = None;
+                self.file_path.clear();
+            }
+            if ui
+                .add_enabled(
+                    self.export_job.is_none(),
+                    egui::Button::new("Export Minecraft…"),
+                )
+                .clicked()
+            {
+                self.file_action = Some(FileAction::Export);
                 self.file_error = None;
                 self.file_path.clear();
             }
@@ -280,6 +297,42 @@ impl Desktop {
         });
     }
 
+    fn export(&mut self, ctx: &egui::Context) {
+        let path = Path::new(self.file_path.trim()).to_path_buf();
+        let terrain = self.map.export_snapshot();
+        let (sender, receiver) = mpsc::channel();
+        let context = ctx.clone();
+        let job = std::thread::Builder::new()
+            .name("minecraft-export".to_owned())
+            .spawn(move || {
+                let result = terrain
+                    .export_minecraft(&path)
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(result);
+                context.request_repaint();
+            });
+        match job {
+            Ok(_) => {
+                self.export_job = Some(receiver);
+                self.export_status = Some("Exporting Minecraft world…".to_owned());
+                self.file_action = None;
+            }
+            Err(error) => self.file_error = Some(error.to_string()),
+        }
+    }
+
+    fn poll_export(&mut self) {
+        let Some(job) = &self.export_job else { return };
+        let status = match job.try_recv() {
+            Ok(Ok(())) => "Minecraft world exported.".to_owned(),
+            Ok(Err(error)) => format!("Minecraft export failed. {error}"),
+            Err(TryRecvError::Disconnected) => "Minecraft export stopped unexpectedly.".to_owned(),
+            Err(TryRecvError::Empty) => return,
+        };
+        self.export_status = Some(status);
+        self.export_job = None;
+    }
+
     fn file_dialog(&mut self, ctx: &egui::Context) {
         let Some(action) = self.file_action else {
             return;
@@ -294,6 +347,11 @@ impl Desktop {
                 "Save terrain",
                 "Save new file",
                 "Use .wpt for heights, materials, water and biomes. PNG stores heights only.",
+            ),
+            FileAction::Export => (
+                "Export Minecraft Java 1.20.4",
+                "Export world",
+                "Enter the path of a new world folder. Existing folders are preserved.",
             ),
         };
         let mut open = true;
@@ -311,14 +369,19 @@ impl Desktop {
                     .add_enabled(!self.file_path.trim().is_empty(), egui::Button::new(label))
                     .clicked()
                 {
-                    let path = Path::new(self.file_path.trim());
-                    let result = match action {
-                        FileAction::Open => self.map.open(path),
-                        FileAction::Save => self.map.save(path),
-                    };
-                    match result {
-                        Ok(()) => self.file_action = None,
-                        Err(error) => self.file_error = Some(error),
+                    if matches!(action, FileAction::Export) {
+                        self.export(ctx);
+                    } else {
+                        let path = Path::new(self.file_path.trim());
+                        let result = match action {
+                            FileAction::Open => self.map.open(path),
+                            FileAction::Save => self.map.save(path),
+                            FileAction::Export => unreachable!(),
+                        };
+                        match result {
+                            Ok(()) => self.file_action = None,
+                            Err(error) => self.file_error = Some(error),
+                        }
                     }
                 }
                 if let Some(error) = &self.file_error {
@@ -399,6 +462,12 @@ impl Desktop {
 
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_export();
+        if let Some(status) = &self.export_status {
+            egui::TopBottomPanel::bottom("export-status").show(ctx, |ui| {
+                ui.label(status);
+            });
+        }
         egui::TopBottomPanel::top("workspace-toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("WorldPainter").color(HIGHLIGHT));
