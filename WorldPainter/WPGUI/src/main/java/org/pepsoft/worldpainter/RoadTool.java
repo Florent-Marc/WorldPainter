@@ -140,6 +140,14 @@ final class RoadTool extends AbstractOperation {
         gradeActions.add(profile);
         profile.addActionListener(e -> showProfile());
         panel.add(gradeActions);
+        JPanel designActions = new JPanel(new GridLayout(1, 3, 2, 0));
+        designActions.add(roadsidesButton);
+        roadsidesButton.addActionListener(e -> configureRoadsides());
+        designActions.add(entranceButton);
+        entranceButton.addActionListener(e -> configureEntrance());
+        designActions.add(bendsButton);
+        bendsButton.addActionListener(e -> configureBends());
+        panel.add(designActions);
         markings.setToolTipText("Draw dashed separators between lanes");
         lanes.setToolTipText("One to eight lanes, with at least two blocks per lane on wider roads");
         markingTerrain.setToolTipText("Material for lane dividers, crossings, arrows and parking markings");
@@ -293,6 +301,11 @@ final class RoadTool extends AbstractOperation {
         point = selected >= 0 && nodeIndex < roads.get(selected).nodes().size() ? nodeIndex : -1;
         elevation.setEnabled(point >= 0 && roads.get(selected).structures().bridge() == null);
         profile.setEnabled(selected >= 0 && roads.get(selected).segmentCount() > 0);
+        Road active = selected >= 0 ? roads.get(selected) : null;
+        roadsidesButton.setEnabled(active != null && RoadStructures.isSurface(active) && active.structures().ramp() == null);
+        entranceButton.setEnabled(active != null && RoadStructures.isSurface(active) && !active.loop()
+                && active.motorway() == null && active.structures().ramp() == null && active.segmentCount() > 0);
+        bendsButton.setEnabled(active != null && active.segmentCount() > 1);
         scheduleProfileUpdate();
         remove.setEnabled(selected >= 0);
         radiusButton.setEnabled(selected >= 0 && roads.get(selected).loop());
@@ -354,7 +367,8 @@ final class RoadTool extends AbstractOperation {
                 selected >= 0 && roads().get(selected).loop(), style.lanes(), style.markingTerrain(),
                 selected >= 0 ? roads().get(selected).tunnel() : null,
                 selected >= 0 ? roads().get(selected).motorway() : draftMotorway,
-                selected >= 0 ? roads().get(selected).structures() : new RoadStructures.Options(halfSteps.isSelected(), null, null));
+                selected >= 0 ? roads().get(selected).structures() : new RoadStructures.Options(halfSteps.isSelected(), null, null),
+                selected >= 0 ? roads().get(selected).design() : RoadDesign.Settings.DEFAULT);
     }
 
     private void updateStyle() {
@@ -380,7 +394,9 @@ final class RoadTool extends AbstractOperation {
         List<Node> points = new ArrayList<>(road.nodes());
         if (segmentOnly.isSelected() && hasSegment()) {
             Node node = points.get(point);
-            points.set(point, new Node(node.x(), node.y(), node.elevation(), node.junction(), style, node.details()));
+            RoadDesign.Roadsides existing = node.style() == null ? null : node.style().roadsides();
+            points.set(point, new Node(node.x(), node.y(), node.elevation(), node.junction(),
+                    style.withRoadsides(existing), node.details()));
             style = road.defaultStyle();
         }
         replace(styled(points, style));
@@ -914,6 +930,149 @@ final class RoadTool extends AbstractOperation {
         }
     }
 
+    private record BandControls(JSpinner width, JComboBox<Terrain> material, int rise) {
+        RoadDesign.Band value() {
+            return new RoadDesign.Band((Integer) width.getValue(), (Terrain) material.getSelectedItem(), rise);
+        }
+    }
+
+    private BandControls bandControls(JPanel panel, String label, RoadDesign.Band band) {
+        JSpinner width = new JSpinner(new SpinnerNumberModel(band.width(), 0, 16, 1));
+        JComboBox<Terrain> material = new JComboBox<>();
+        configurePicker(material, band.terrain());
+        panel.add(setting(label + " width", width));
+        panel.add(setting(label + " material", material));
+        return new BandControls(width, material, band.rise());
+    }
+
+    private void configureRoadsides() {
+        Road road = roads().get(selected);
+        boolean segment = segmentOnly.isSelected() && hasSegment();
+        RoadDesign.Roadsides existing = segment ? road.styleAt(point).roadsides() : road.design().roadsides();
+        if (existing == null) {
+            existing = RoadDesign.Roadsides.NONE;
+        }
+        JPanel left = new JPanel(), right = new JPanel();
+        left.setLayout(new BoxLayout(left, BoxLayout.Y_AXIS));
+        right.setLayout(new BoxLayout(right, BoxLayout.Y_AXIS));
+        left.setBorder(BorderFactory.createTitledBorder("Left"));
+        right.setBorder(BorderFactory.createTitledBorder("Right"));
+        BandControls ls = bandControls(left, "Shoulder", existing.left().shoulder());
+        BandControls lw = bandControls(left, "Sidewalk", existing.left().sidewalk());
+        BandControls ld = bandControls(left, "Ditch", existing.left().ditch());
+        BandControls rs = bandControls(right, "Shoulder", existing.right().shoulder());
+        BandControls rw = bandControls(right, "Sidewalk", existing.right().sidewalk());
+        BandControls rd = bandControls(right, "Ditch", existing.right().ditch());
+        JPanel options = new JPanel(new GridLayout(1, 2, 6, 0));
+        options.add(left);
+        options.add(right);
+        if (JOptionPane.showConfirmDialog(panel, options, segment ? "Segment roadsides" : "Roadsides (from start to finish)",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            RoadDesign.Roadsides edited = new RoadDesign.Roadsides(new RoadDesign.Side(ls.value(), lw.value(), ld.value()),
+                    new RoadDesign.Side(rs.value(), rw.value(), rd.value()));
+            if (segment) {
+                Node node = road.nodeAt(point);
+                replacePoint(new Node(node.x(), node.y(), node.elevation(), node.junction(),
+                        road.styleAt(point).withRoadsides(edited), node.details()));
+            } else {
+                var old = road.design();
+                replace(road.withDesign(new RoadDesign.Settings(edited, old.start(), old.finish(), old.radius())));
+            }
+        }
+    }
+
+    private record EntranceControls(JComboBox<RoadDesign.Priority> priority, JCheckBox crosswalk,
+                                    List<JComboBox<RoadDesign.Direction>> directions) {
+        RoadDesign.Entrance value() {
+            return new RoadDesign.Entrance((RoadDesign.Priority) priority.getSelectedItem(), crosswalk.isSelected(),
+                    directions.stream().map(picker -> (RoadDesign.Direction) picker.getSelectedItem()).toList());
+        }
+    }
+
+    private EntranceControls entranceControls(JPanel panel, String label, RoadDesign.Entrance entrance, Road.Style style) {
+        JPanel settings = new JPanel();
+        settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+        settings.setBorder(BorderFactory.createTitledBorder(label));
+        JComboBox<RoadDesign.Priority> priority = new JComboBox<>(RoadDesign.Priority.values());
+        priority.setSelectedItem(entrance.priority());
+        JCheckBox crossing = new JCheckBox("Pedestrian crossing", entrance.crosswalk());
+        settings.add(setting("Priority", priority));
+        settings.add(crossing);
+        List<JComboBox<RoadDesign.Direction>> directions = new ArrayList<>();
+        for (int lane = 0; lane < RoadDesign.incomingLanes(style); lane++) {
+            JComboBox<RoadDesign.Direction> direction = new JComboBox<>(RoadDesign.Direction.values());
+            direction.setSelectedItem(lane < entrance.directions().size() ? entrance.directions().get(lane) : RoadDesign.Direction.NONE);
+            directions.add(direction);
+            settings.add(setting("Lane " + (lane + 1) + " arrow", direction));
+        }
+        panel.add(settings);
+        return new EntranceControls(priority, crossing, directions);
+    }
+
+    private void configureEntrance() {
+        Road road = roads().get(selected);
+        var old = road.design();
+        JPanel ends = new JPanel(new GridLayout(1, 2, 6, 0));
+        EntranceControls start = entranceControls(ends, "Start", old.start(), road.styleAt(0));
+        EntranceControls finish = entranceControls(ends, "Finish", old.finish(), road.styleAt(road.segmentCount() - 1));
+        JPanel options = new JPanel(new BorderLayout(0, 5));
+        options.add(ends);
+        options.add(new JLabel("Markings appear at ends linked to another road."), BorderLayout.SOUTH);
+        if (JOptionPane.showConfirmDialog(panel, options, "Junction markings", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            replace(road.withDesign(new RoadDesign.Settings(old.roadsides(), start.value(), finish.value(), old.radius())));
+        }
+    }
+
+    private void configureBends() {
+        Road original = roads().get(selected);
+        var old = original.design();
+        JSpinner limit = new JSpinner(new SpinnerNumberModel(old.radius(), 0, 512, 1));
+        JComboBox<String> preset = new JComboBox<>(new String[] {"Custom", "Street (12)", "Motorway (60)"});
+        preset.addActionListener(e -> {
+            if (preset.getSelectedIndex() > 0) {
+                limit.setValue(preset.getSelectedIndex() == 1 ? 12 : 60);
+            }
+        });
+        JPanel settings = new JPanel(new GridLayout(0, 1));
+        settings.add(setting("Preset", preset));
+        settings.add(setting("Minimum bend radius (blocks, 0 disables)", limit));
+        Object[] actions = {"Set limit", "Suggest smoother route", "Cancel"};
+        int answer = JOptionPane.showOptionDialog(panel, settings, "Bend radius", JOptionPane.DEFAULT_OPTION,
+                JOptionPane.PLAIN_MESSAGE, null, actions, actions[0]);
+        if (answer != 0 && answer != 1) {
+            return;
+        }
+        int radius = (Integer) limit.getValue();
+        Road configured = original.withDesign(new RoadDesign.Settings(old.roadsides(), old.start(), old.finish(), radius));
+        if (answer == 0) {
+            replace(configured);
+            return;
+        }
+        Road proposal = RoadDesign.soften(configured, radius);
+        if (configured.equals(proposal)) {
+            JOptionPane.showMessageDialog(panel, "No improved route found at this radius.");
+            return;
+        }
+        List<Road> edited = new ArrayList<>(roads());
+        edited.set(selected, proposal);
+        preview = edited;
+        previewPoint = point;
+        bendComparison = original.path();
+        getView().repaint();
+        int remaining = RoadDesign.bends(proposal, radius).failingSegments();
+        try {
+            if (JOptionPane.showConfirmDialog(panel, remaining + " segment(s) still below the radius limit. Apply the preview?",
+                    "Review bend correction", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+                replace(proposal);
+            }
+        } finally {
+            preview = null;
+            bendComparison = null;
+            getView().repaint();
+        }
+    }
+
     private void showProfile() {
         if (selected < 0 || roads().get(selected).segmentCount() == 0) {
             return;
@@ -1308,6 +1467,7 @@ final class RoadTool extends AbstractOperation {
             RoadRamp.Layout layout = RoadRamp.layout(drawn);
             List<List<Road.Section>> sections = layout.sections();
             List<Area> crossings = layout.crossings();
+            paintRoadsides(g, sections, layout.roads());
             for (int i = 0; i < sections.size(); i++) {
                 if (drawn.get(i).tunnel() != null) {
                     paintTunnel(g, drawn.get(i), scale);
@@ -1332,7 +1492,9 @@ final class RoadTool extends AbstractOperation {
                     g.setStroke(new BasicStroke(1.2f / scale));
                     road.sections().forEach(section -> g.draw(section.outer()));
                 }
-                for (RoadDetail.Geometry detail : layout.roads().get(i).detailGeometry()) {
+                List<RoadDetail.Geometry> details = layout.roads().get(i).detailGeometry();
+                details.addAll(RoadDesign.markings(layout, i));
+                for (RoadDetail.Geometry detail : details) {
                     if (road.structures().bridge() != null && detail.pavement() != null) {
                         continue;
                     }
@@ -1342,6 +1504,24 @@ final class RoadTool extends AbstractOperation {
                     }
                     g.setColor(terrainColour(detail.markingTerrain()));
                     g.fill(detail.markings());
+                }
+            }
+            if (isActive() && selected >= 0 && selected < drawn.size()) {
+                Road road = drawn.get(selected);
+                if (bendComparison != null) {
+                    g.setColor(Color.WHITE);
+                    g.setStroke(new BasicStroke(1.5f / scale, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
+                            10, new float[] {5 / scale, 4 / scale}, 0));
+                    g.draw(bendComparison);
+                }
+                if (road.design().radius() > 0) {
+                    if (road != checkedBendRoad) {
+                        checkedBendRoad = road;
+                        bendWarnings = RoadDesign.bends(road, road.design().radius()).warnings();
+                    }
+                    g.setColor(new Color(0xeb76e2));
+                    g.setStroke(new BasicStroke(3 / scale, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                    g.draw(bendWarnings);
                 }
             }
             if (isActive() && profileDialog != null) {
@@ -1382,6 +1562,31 @@ final class RoadTool extends AbstractOperation {
             }
         } finally {
             g.dispose();
+        }
+    }
+
+    private void paintRoadsides(Graphics2D g, List<List<Road.Section>> sections, List<Road> roads) {
+        List<RoadDesign.Strip> strips = new ArrayList<>();
+        for (int i = 0; i < sections.size(); i++) {
+            if (roads.get(i).structures().ramp() == null) {
+                strips.addAll(RoadDesign.strips(sections.get(i)));
+            }
+        }
+        if (strips.isEmpty()) {
+            return;
+        }
+        Area occupied = new Area();
+        for (List<Road.Section> route : sections) {
+            for (Road.Section section : route) {
+                occupied.add(new Area(section.outer()));
+            }
+        }
+        for (RoadDesign.Strip strip : strips) {
+            Area shape = new Area(strip.shape());
+            shape.subtract(occupied);
+            g.setColor(terrainColour(strip.band().terrain()));
+            g.fill(shape);
+            occupied.add(shape);
         }
     }
 
@@ -1501,6 +1706,11 @@ final class RoadTool extends AbstractOperation {
     private final JCheckBox slopes = new JCheckBox("Blend roadside slopes");
     private final JButton elevation = new JButton("Point Y…");
     private final JButton profile = new JButton("Profile…");
+    private final JButton roadsidesButton = new JButton("Roadsides…");
+    private final JButton entranceButton = new JButton("Junction…");
+    private final JButton bendsButton = new JButton("Bends…");
+    private Shape bendComparison, bendWarnings;
+    private Road checkedBendRoad;
     private final RoadProfile liveProfile = new RoadProfile();
     private final JSpinner profileGradeLimit = new JSpinner(new SpinnerNumberModel(10, 1, 100, 1));
     private final Timer profileTimer = new Timer(70, e -> refreshProfile());

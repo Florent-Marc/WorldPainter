@@ -89,3 +89,20 @@ Drag a linked roundabout entrance to move it along the ring. All roads
 sharing the entrance follow it, and the pavement, borders, and lane
 markings update with the new crossing in the editor and export. Use
 Shift-drag to move the entire roundabout with its entrances.
+
+### Roadsides, junction markings and bend radius
+
+- **Roadsides…** sets the width and material of shoulders, sidewalks and
+  ditches on the left and right when looking from start to finish. A width
+  of zero disables a band. Sidewalks rise one block and ditches drop two
+  blocks. **Selected segment only** lets adjacent segments use different
+  profiles, with a taper wherever the widths change.
+- **Junction…** sets the markings at each linked end of a surface road.
+  Choose a stop or yield line, a pedestrian crossing and an arrow for each
+  incoming lane. Lane numbering starts at the centreline. The editor
+  rebuilds the marks when the junction moves. Short approaches only get
+  the marks that fit before the crossing.
+- **Bends…** sets a minimum radius in blocks. Tight segments on the selected
+  road are highlighted in pink. **Suggest smoother route** previews a
+  candidate while keeping endpoints, junctions and pinned elevations in
+  place. The review shows any bends that still fall below the limit.

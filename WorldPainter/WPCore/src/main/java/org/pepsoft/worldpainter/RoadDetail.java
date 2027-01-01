@@ -14,15 +14,17 @@ import java.util.List;
 /** A marking or paved area attached by distance fraction to a road segment. */
 public record RoadDetail(Kind kind, double fraction, int side, int size) implements Serializable {
     public RoadDetail {
+        int maxSize = kind == Kind.CROSSWALK || kind == Kind.STOP || kind == Kind.YIELD ? 64 : 16;
         if (kind == null || !Double.isFinite(fraction) || fraction < 0 || fraction > 1
-                || Math.abs(side) != 1 || size < 1 || size > 16) {
+                || Math.abs(side) != 1 || size < 1 || size > maxSize) {
             throw new IllegalArgumentException("Invalid road detail");
         }
     }
 
     public enum Kind {
         CROSSWALK("Pedestrian crossing"), STOP("Stop line"), ARROW("Direction arrow"),
-        PARKING("Parking bays"), ENTRANCE("Driveway");
+        PARKING("Parking bays"), ENTRANCE("Driveway"),
+        YIELD("Yield line"), TURN_LEFT("Left-turn arrow"), TURN_RIGHT("Right-turn arrow");
 
         Kind(String label) {
             this.label = label;
@@ -38,9 +40,15 @@ public record RoadDetail(Kind kind, double fraction, int side, int size) impleme
     }
 
     public Geometry geometry(Alignment alignment, Road.Style style) {
+        return geometry(alignment, style, -1);
+    }
+
+    Geometry geometry(Alignment alignment, Road.Style style, int lane) {
         Frame frame = alignment.frame(fraction);
         double outer = style.width() / 2.0, inner = style.pavedWidth() / 2.0;
-        int direction = kind == Kind.ARROW ? side : 1;
+        double laneWidth = lane >= 0 ? inner / RoadDesign.incomingLanes(style) : inner;
+        double laneCentre = lane >= 0 ? (lane + 0.5) * laneWidth : inner / 2;
+        int direction = kind == Kind.ARROW || kind == Kind.TURN_LEFT || kind == Kind.TURN_RIGHT ? side : 1;
         AffineTransform transform = new AffineTransform(direction * frame.dx, direction * frame.dy,
                 -side * frame.dy, side * frame.dx, frame.x, frame.y);
         Area markings = new Area();
@@ -53,8 +61,34 @@ public record RoadDetail(Kind kind, double fraction, int side, int size) impleme
                 }
             }
             case STOP -> markings.add(new Area(new Rectangle2D.Double(-0.5, 0, 1, Math.min(inner, size))));
+            case YIELD -> {
+                for (double y = 0; y + 0.5 < Math.min(inner, size); y += 2) {
+                    Path2D tooth = new Path2D.Double();
+                    tooth.moveTo(-side, y + 0.6);
+                    tooth.lineTo(side * 0.5, y);
+                    tooth.lineTo(side * 0.5, Math.min(inner, y + 1.2));
+                    tooth.closePath();
+                    markings.add(new Area(tooth));
+                }
+            }
+            case TURN_LEFT, TURN_RIGHT -> {
+                double lateral = laneCentre;
+                double sign = kind == Kind.TURN_RIGHT ? 1 : -1;
+                double reach = Math.min(1.8, laneWidth / 2);
+                Path2D shaft = new Path2D.Double();
+                shaft.moveTo(-2, lateral);
+                shaft.lineTo(0.5, lateral);
+                shaft.lineTo(0.5, lateral + sign * reach);
+                markings.add(new Area(new java.awt.BasicStroke(0.8f).createStrokedShape(shaft)));
+                Path2D tip = new Path2D.Double();
+                tip.moveTo(0.5, lateral + sign * reach);
+                tip.lineTo(-0.75, lateral + sign * (reach - 1));
+                tip.lineTo(1.75, lateral + sign * (reach - 1));
+                tip.closePath();
+                markings.add(new Area(tip));
+            }
             case ARROW -> {
-                double half = Math.min(1.5, inner / 2);
+                double half = Math.min(1.5, laneWidth / 2);
                 Path2D shape = new Path2D.Double();
                 shape.moveTo(2.5, 0);
                 shape.lineTo(0, half);
@@ -64,7 +98,7 @@ public record RoadDetail(Kind kind, double fraction, int side, int size) impleme
                 shape.lineTo(0, -half / 2);
                 shape.lineTo(0, -half);
                 shape.closePath();
-                markings.add(new Area(AffineTransform.getTranslateInstance(0, inner / 2).createTransformedShape(shape)));
+                markings.add(new Area(AffineTransform.getTranslateInstance(0, laneCentre).createTransformedShape(shape)));
             }
             case PARKING -> {
                 double start = -(size * 3 + 1) / 2.0;

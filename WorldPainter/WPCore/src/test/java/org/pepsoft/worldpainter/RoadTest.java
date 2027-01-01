@@ -27,6 +27,87 @@ public class RoadTest {
     private final Road line = new Road(List.of(new Node(-5, 10), new Node(10, 10)), 3, Terrain.COBBLESTONE, false);
 
     @Test
+    public void asymmetricRoadsideMaterialsAndHeightsExport() {
+        Tile tile = new Tile(0, 0, -64, 320);
+        for (int x = 0; x < Constants.TILE_SIZE; x++) {
+            for (int y = 0; y < Constants.TILE_SIZE; y++) {
+                tile.setHeight(x, y, 64);
+            }
+        }
+        dimension.addTile(tile);
+        var left = new RoadDesign.Side(new RoadDesign.Band(2, Terrain.GRAVEL, 0),
+                new RoadDesign.Band(3, Terrain.DIORITE, 1), RoadDesign.Side.EMPTY.ditch());
+        var right = new RoadDesign.Side(RoadDesign.Side.EMPTY.shoulder(), RoadDesign.Side.EMPTY.sidewalk(),
+                new RoadDesign.Band(3, Terrain.SAND, -2));
+        Road road = new Road(List.of(new Node(14, 32), new Node(66, 32)), 8, Terrain.COBBLESTONE, false)
+                .withDesign(new RoadDesign.Settings(new RoadDesign.Roadsides(left, right),
+                        RoadDesign.Entrance.NONE, RoadDesign.Entrance.NONE, 0));
+        dimension.setAttribute(ROADS, List.of(road), true);
+        Road.applyForExport(dimension, null);
+        assertSame(Terrain.COBBLESTONE, dimension.getTerrainAt(36, 32));
+        assertSame(Terrain.GRAVEL, dimension.getTerrainAt(36, 27));
+        assertSame(Terrain.DIORITE, dimension.getTerrainAt(36, 25));
+        assertEquals(65, dimension.getHeightAt(36, 25), 0);
+        assertSame(Terrain.SAND, dimension.getTerrainAt(36, 38));
+        assertEquals(62, dimension.getHeightAt(36, 38), 0);
+    }
+
+    @Test
+    public void roadsideWidthTapersAcrossAdjacentSegmentStyles() {
+        var left = new RoadDesign.Side(new RoadDesign.Band(8, Terrain.GRAVEL, 0),
+                RoadDesign.Side.EMPTY.sidewalk(), RoadDesign.Side.EMPTY.ditch());
+        Road.Style next = new Road.Style(8, Terrain.COBBLESTONE, null, false, 1)
+                .withRoadsides(new RoadDesign.Roadsides(left, RoadDesign.Side.EMPTY));
+        Road road = new Road(List.of(new Node(10, 32), new Node(40, 32, null, null, next),
+                new Node(70, 32)), 8, Terrain.COBBLESTONE, false);
+        var strips = RoadDesign.strips(road.sections());
+        assertEquals(2, strips.size());
+        assertFalse(strips.get(0).shape().contains(25.5, 27));
+        assertTrue(strips.get(0).shape().contains(39.5, 26));
+        assertTrue(strips.get(1).shape().contains(40.75, 26));
+        assertFalse(strips.get(1).shape().contains(40.75, 22));
+        assertTrue(strips.get(1).shape().contains(52.5, 22));
+    }
+
+    @Test
+    public void junctionMarkingsAreClippedAndFollowLinkedEnd() {
+        var junction = java.util.UUID.randomUUID();
+        var end = new Node(42, 42, null, junction, null);
+        Road cross = new Road(List.of(new Node(42, 10), end, new Node(42, 75)), 9, Terrain.COBBLESTONE, false);
+        Road approach = new Road(List.of(new Node(6, 42), end), 12, Terrain.COBBLESTONE, false,
+                null, true, false, false, 1, false, 4, Terrain.DIORITE)
+                .withDesign(new RoadDesign.Settings(RoadDesign.Roadsides.NONE, RoadDesign.Entrance.NONE,
+                        new RoadDesign.Entrance(RoadDesign.Priority.YIELD, true, List.of(RoadDesign.Direction.LEFT, RoadDesign.Direction.RIGHT)), 0));
+        var layout = RoadRamp.layout(List.of(cross, approach));
+        var before = RoadDesign.markings(layout, 1);
+        assertEquals(4, before.size());
+        for (var detail : before) {
+            var shape = new java.awt.geom.Area(detail.markings());
+            assertFalse(shape.isEmpty());
+            shape.intersect(layout.crossings().get(1));
+            assertTrue(shape.isEmpty());
+        }
+        var changed = Road.replaceLinked(List.of(cross, approach), 0,
+                cross.withNodes(List.of(cross.nodeAt(0), end.at(48, 48), cross.nodeAt(2))));
+        var after = RoadDesign.markings(RoadRamp.layout(changed), 1);
+        assertEquals(4, after.size());
+        assertNotEquals(before.get(0).anchor(), after.get(0).anchor());
+        assertTrue(RoadDesign.markings(RoadRamp.layout(List.of(approach)), 0).isEmpty());
+    }
+
+    @Test
+    public void bendCorrectionImprovesRadiusAndKeepsEndpoints() {
+        Road road = new Road(List.of(new Node(10, 10), new Node(44, 10), new Node(44, 45)),
+                7, Terrain.COBBLESTONE, false);
+        assertEquals(0, RoadDesign.bends(road, 12).worstRadius(), 0);
+        Road proposal = RoadDesign.soften(road, 12);
+        assertTrue(proposal.curved());
+        assertTrue(RoadDesign.bends(proposal, 12).worstRadius() > 0);
+        assertEquals(road.nodeAt(0), proposal.nodeAt(0));
+        assertEquals(road.nodeAt(2), proposal.nodeAt(2));
+    }
+
+    @Test
     public void roundaboutEntranceFollowsDragAndRebuildsCrossing() {
         var junction = java.util.UUID.randomUUID();
         Road ring = Road.roundabout(40, 40, 16, line.defaultStyle(), false, false);

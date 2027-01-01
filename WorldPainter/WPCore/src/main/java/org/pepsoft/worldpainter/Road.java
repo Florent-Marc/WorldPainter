@@ -24,9 +24,10 @@ import static org.pepsoft.worldpainter.Constants.TILE_SIZE;
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE_BITS;
 
 /** Editable centreline in block coordinates. Replacing a road is one undoable edit. */
-public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain, RoadTunnel.Options tunnel, RoadMotorway.Options motorway, RoadStructures.Options structures) implements Serializable, Immutable {
+public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain, RoadTunnel.Options tunnel, RoadMotorway.Options motorway, RoadStructures.Options structures, RoadDesign.Settings design) implements Serializable, Immutable {
     public Road {
         nodes = List.copyOf(nodes);
+        design = design == null ? RoadDesign.Settings.DEFAULT : design;
         structures = structures == null ? RoadStructures.Options.DEFAULT : structures;
         edgeWidth = edgeWidth == 0 ? 1 : edgeWidth;
         lanes = lanes == 0 ? (markings ? 2 : 1) : lanes;
@@ -34,6 +35,18 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         if ((loop && (tunnel != null || motorway != null)) || (tunnel != null && motorway != null) || nodes.size() < (loop ? 3 : 1) || width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8 || lanes < 1 || lanes > 8) {
             throw new IllegalArgumentException("Invalid road");
         }
+    }
+
+    public Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings,
+                boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain,
+                RoadTunnel.Options tunnel, RoadMotorway.Options motorway, RoadStructures.Options structures) {
+        this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes,
+                markingTerrain, tunnel, motorway, structures, RoadDesign.Settings.DEFAULT);
+    }
+
+    public Road withDesign(RoadDesign.Settings settings) {
+        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes,
+                markingTerrain, tunnel, motorway, structures, settings);
     }
 
     public Road(List<Node> nodes, int width, Terrain surface, boolean curved) {
@@ -74,21 +87,21 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
 
     public Road withStructures(RoadStructures.Options options) {
         return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes,
-                markingTerrain, tunnel, motorway, options);
+                markingTerrain, tunnel, motorway, options, design);
     }
 
     public Road withGeometry(List<Node> points, boolean curves) {
         return new Road(points, width, surface, curves, edge, markings, smooth, slopes, edgeWidth, loop, lanes,
-                markingTerrain, tunnel, motorway, structures);
+                markingTerrain, tunnel, motorway, structures, design);
     }
 
     public Road withMotorway(RoadMotorway.Options options, Style style) {
         return new Road(nodes, style.width, style.surface, curved, style.edge, style.markings, smooth, slopes,
-                style.edgeWidth, loop, style.lanes, style.markingTerrain, tunnel, options, structures);
+                style.edgeWidth, loop, style.lanes, style.markingTerrain, tunnel, options, structures, design);
     }
 
     public Road withTunnel(RoadTunnel.Options options) {
-        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, options, motorway, structures);
+        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, options, motorway, structures, design);
     }
 
     public static Road roundabout(int x, int y, int radius, Style style, boolean smooth, boolean slopes) {
@@ -131,13 +144,22 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         }
     }
 
-    public record Style(int width, Terrain surface, Terrain edge, boolean markings, int edgeWidth, int lanes, Terrain markingTerrain) implements Serializable {
+    public record Style(int width, Terrain surface, Terrain edge, boolean markings, int edgeWidth, int lanes, Terrain markingTerrain, RoadDesign.Roadsides roadsides) implements Serializable {
         public Style {
             lanes = lanes == 0 ? (markings ? 2 : 1) : lanes;
             markingTerrain = markingTerrain == null ? MARKING_TERRAIN : markingTerrain;
             if (width < 1 || width > 64 || surface == null || edgeWidth < 1 || edgeWidth > 8 || lanes < 1 || lanes > 8) {
                 throw new IllegalArgumentException("Invalid road style");
             }
+        }
+
+        public Style(int width, Terrain surface, Terrain edge, boolean markings, int edgeWidth,
+                     int lanes, Terrain markingTerrain) {
+            this(width, surface, edge, markings, edgeWidth, lanes, markingTerrain, null);
+        }
+
+        public Style withRoadsides(RoadDesign.Roadsides settings) {
+            return new Style(width, surface, edge, markings, edgeWidth, lanes, markingTerrain, settings);
         }
 
         public Style(int width, Terrain surface, Terrain edge, boolean markings, int edgeWidth) {
@@ -150,7 +172,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     }
 
     public Style defaultStyle() {
-        return new Style(width, surface, edge, markings, edgeWidth, lanes, markingTerrain);
+        return new Style(width, surface, edge, markings, edgeWidth, lanes, markingTerrain, inheritedRoadsides());
     }
 
     public Road withNodes(List<Node> points) {
@@ -412,7 +434,12 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
 
     public Style styleAt(int index) {
         Style style = nodes.get(index).style;
-        return style != null ? style : defaultStyle();
+        return style == null ? defaultStyle()
+                : style.roadsides() == null && inheritedRoadsides() != null ? style.withRoadsides(inheritedRoadsides()) : style;
+    }
+
+    private RoadDesign.Roadsides inheritedRoadsides() {
+        return design.roadsides().equals(RoadDesign.Roadsides.NONE) ? null : design.roadsides();
     }
 
     private static Shape outline(Path2D path, float width) {
@@ -503,12 +530,67 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                 applySection(dimension, tiles, section, crossings.get(i), section == layout.tapers().get(i) ? null : profiles.get(i), null);
             }
         }
+        if (roads.stream().anyMatch(road -> !road.design.roadsides().equals(RoadDesign.Roadsides.NONE)
+                || road.nodes.stream().anyMatch(node -> node.style != null && node.style.roadsides != null))) {
+            for (List<Section> route : sections) {
+                for (Section section : route) {
+                    pavement.add(new Area(section.outer));
+                }
+            }
+            for (int i = 0; i < roads.size(); i++) {
+                if (roads.get(i).structures.ramp() == null) {
+                    for (RoadDesign.Strip strip : RoadDesign.strips(sections.get(i))) {
+                        Area stripArea = new Area(strip.shape());
+                        stripArea.subtract(pavement);
+                        applyStrip(dimension, tiles, stripArea, strip.band(), profiles.get(i));
+                        pavement.add(stripArea);
+                    }
+                }
+            }
+        }
         // Draw markings and paved pull-outs on top of the carriageway.
         for (int i = 0; i < roads.size(); i++) {
             if (RoadStructures.isSurface(roads.get(i))) {
                 for (RoadDetail.Geometry detail : roads.get(i).detailGeometry()) {
                     applyDetail(dimension, tiles, detail, profiles.get(i));
                 }
+                for (RoadDetail.Geometry detail : RoadDesign.markings(layout, i)) {
+                    applyDetail(dimension, tiles, detail, profiles.get(i));
+                }
+            }
+        }
+    }
+
+    private static void applyStrip(Dimension dimension, Set<Point> tiles, Area shape, RoadDesign.Band band,
+                                   RoadGrade profile) {
+        Rectangle bounds = shape.getBounds();
+        Terrain material = configured(band.terrain(), Terrain.GRASS);
+        for (Point coords : tiles) {
+            int x0 = coords.x << TILE_SIZE_BITS, y0 = coords.y << TILE_SIZE_BITS;
+            if (!shape.intersects(x0, y0, TILE_SIZE, TILE_SIZE)) {
+                continue;
+            }
+            Tile tile = dimension.getTileForEditing(coords);
+            if (tile == null) {
+                continue;
+            }
+            List<RoadGrade.Segment> grade = profile == null ? List.of() : profile.segmentsNear(x0, y0, TILE_SIZE, 80);
+            tile.inhibitEvents();
+            try {
+                for (int y = Math.max(y0, bounds.y); y < Math.min(y0 + TILE_SIZE, bounds.y + bounds.height); y++) {
+                    for (int x = Math.max(x0, bounds.x); x < Math.min(x0 + TILE_SIZE, bounds.x + bounds.width); x++) {
+                        if (shape.contains(x + 0.5, y + 0.5)) {
+                            int lx = x - x0, ly = y - y0;
+                            tile.setTerrain(lx, ly, material);
+                            RoadGrade.Projection projected = RoadGrade.project(grade, x + 0.5, y + 0.5);
+                            double height = projected != null ? projected.height() : tile.getHeight(lx, ly);
+                            tile.setHeight(lx, ly, (float) Math.max(dimension.getMinHeight(),
+                                    Math.min(dimension.getMaxHeight() - 1, height + band.rise())));
+                        }
+                    }
+                }
+            } finally {
+                tile.releaseEvents();
             }
         }
     }
