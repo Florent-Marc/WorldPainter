@@ -44,3 +44,13 @@ For a few pointers, pitfalls and gotchas about developing WorldPainter, see [thi
 
 ## More details
 For a more detailed description of the build process, see: https://www.worldpainter.net/doc/building.
+
+## Automatic builds from master
+
+A successful push build on `master` publishes a GitHub prerelease with a
+`WorldPainter-java17.zip` asset. Extract the archive and run this command from
+the extracted `WorldPainter` directory in a graphical session with Java 17.
+
+```sh
+java -cp "lib/*" org.pepsoft.worldpainter.Main
+```

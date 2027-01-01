@@ -1,0 +1,61 @@
+name: Publish master prerelease
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Compile and package WorldPainter
+        working-directory: WorldPainter
+        run: |
+          mvn -B -ntp -pl WPGUI -am clean install -DskipTests
+          bundle="$RUNNER_TEMP/WorldPainter"
+          mvn -B -ntp -pl WPGUI org.apache.maven.plugins:maven-dependency-plugin:3.7.0:copy-dependencies \
+            -DincludeScope=runtime -DoutputDirectory="$bundle/lib"
+          cp WPGUI/target/WPGUI-*.jar "$bundle/lib/"
+          cp ../LICENSE "$bundle/"
+          cd "$RUNNER_TEMP"
+          zip -qr "$GITHUB_WORKSPACE/WorldPainter-java17.zip" WorldPainter
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorldPainter-java17
+          path: WorldPainter-java17.zip
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WorldPainter-java17
+      - name: Publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="master-${GITHUB_RUN_ID}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            exit 0
+          fi
+          gh release create "$tag" WorldPainter-java17.zip \
+            --target "$GITHUB_SHA" --title "Master ${GITHUB_SHA:0:12}" \
+            --prerelease --latest=false \
+            --notes "Automated build of commit $GITHUB_SHA. Extract the ZIP, open a terminal in the WorldPainter folder, and run with Java 17: \`java -cp \"lib/*\" org.pepsoft.worldpainter.Main\`."
