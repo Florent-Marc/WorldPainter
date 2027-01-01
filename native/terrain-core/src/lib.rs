@@ -16,7 +16,7 @@ const TERRAIN_V2: [u8; 8] = *b"WPTILE02";
 const TERRAIN_V3: [u8; 8] = *b"WPTILE03";
 const TERRAIN_V4: [u8; 8] = *b"WPTILE04";
 const DRY: i16 = i16::MIN;
-const MAX_SIDE: u32 = 2048;
+pub const MAX_SIDE: u32 = 2048;
 const UNDO_CELLS: usize = 2048 * 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

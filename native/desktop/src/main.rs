@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
-    Biome, BrushFalloff, BrushShape, ChunkArea, Material, Terrain, MAX_HEIGHT, MIN_HEIGHT,
-    TILE_SIZE,
+    Biome, BrushFalloff, BrushShape, ChunkArea, Material, Terrain, MAX_HEIGHT, MAX_SIDE,
+    MIN_HEIGHT, TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -135,12 +135,44 @@ enum WorldResult {
     Imported(Terrain),
 }
 
+struct NewTerrain {
+    width: u32,
+    depth: u32,
+    height: i16,
+    water: bool,
+    water_level: i16,
+}
+
+impl Default for NewTerrain {
+    fn default() -> Self {
+        Self {
+            width: 512,
+            depth: 512,
+            height: 64,
+            water: false,
+            water_level: 63,
+        }
+    }
+}
+
+impl NewTerrain {
+    fn build(&self) -> Option<Terrain> {
+        let ground = |_, _| f32::from(self.height);
+        if self.water && self.water_level > self.height {
+            Terrain::from_fn_with_water(self.width, self.depth, self.water_level, ground)
+        } else {
+            Terrain::from_fn(self.width, self.depth, ground)
+        }
+    }
+}
+
 struct Desktop {
     settings: Settings,
     map: Map,
     drawer: Option<egui::Rect>,
     brush: BrushSettings,
     file_action: Option<FileAction>,
+    new_terrain: Option<NewTerrain>,
     file_path: String,
     file_error: Option<String>,
     world_job: Option<Receiver<Result<WorldResult, String>>>,
@@ -165,6 +197,7 @@ impl Desktop {
             drawer: None,
             brush: BrushSettings::default(),
             file_action: None,
+            new_terrain: None,
             file_path: String::new(),
             file_error: None,
             world_job: None,
@@ -186,6 +219,10 @@ impl Desktop {
 
     fn terrain_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
+            if ui.button("New…").clicked() {
+                self.file_action = None;
+                self.new_terrain = Some(NewTerrain::default());
+            }
             if ui.button("Open…").clicked() {
                 self.file_action = Some(FileAction::Open);
                 self.file_error = None;
@@ -442,6 +479,57 @@ impl Desktop {
         self.importing = false;
     }
 
+    fn new_terrain_dialog(&mut self, ctx: &egui::Context) {
+        let Some(options) = &mut self.new_terrain else {
+            return;
+        };
+        let response = egui::Modal::new(egui::Id::new("new-terrain")).show(ctx, |ui| {
+            ui.heading("New flat terrain");
+            egui::Grid::new("new-terrain-options").show(ui, |ui| {
+                for (label, value) in [
+                    ("Width (blocks)", &mut options.width),
+                    ("Depth (blocks)", &mut options.depth),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(value).range(1..=MAX_SIDE));
+                    ui.end_row();
+                }
+                let levels = MIN_HEIGHT as i16..=MAX_HEIGHT as i16;
+                ui.label("Ground Y");
+                ui.add(egui::DragValue::new(&mut options.height).range(levels.clone()));
+                ui.end_row();
+                ui.checkbox(&mut options.water, "Water Y");
+                ui.add_enabled(
+                    options.water,
+                    egui::DragValue::new(&mut options.water_level).range(levels),
+                );
+                ui.end_row();
+            });
+            ui.label("Creating terrain replaces the current terrain and its edit history.");
+            ui.horizontal(|ui| {
+                let create = ui.button("Create terrain").clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                create
+            })
+            .inner
+        });
+        if response.inner {
+            if let Some(terrain) = options.build() {
+                self.world_status = Some(format!(
+                    "Created flat terrain ({} × {} blocks).",
+                    terrain.width(),
+                    terrain.depth()
+                ));
+                self.map.replace_terrain(terrain);
+                self.new_terrain = None;
+            }
+        } else if response.should_close() {
+            self.new_terrain = None;
+        }
+    }
+
     fn file_dialog(&mut self, ctx: &egui::Context) {
         let Some(action) = self.file_action else {
             return;
@@ -688,6 +776,7 @@ impl eframe::App for Desktop {
             self.floating_palette(ctx);
         }
         self.file_dialog(ctx);
+        self.new_terrain_dialog(ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -763,6 +852,30 @@ fn show_layers(ui: &mut egui::Ui, layers: &mut Layers) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_terrain_starts_with_selected_dimensions_height_and_water() {
+        let mut options = NewTerrain {
+            width: 129,
+            depth: 33,
+            height: 55,
+            water: true,
+            water_level: 63,
+        };
+        let terrain = options.build().unwrap();
+        assert_eq!((terrain.width(), terrain.depth()), (129, 33));
+        assert!((terrain.height(128, 32).unwrap() - 55.0).abs() < 0.01);
+        assert_eq!(terrain.water_level(128, 32), Some(63));
+        assert!(!terrain.can_undo());
+
+        options.water = false;
+        assert_eq!(options.build().unwrap().water_level(128, 32), None);
+        options.water = true;
+        options.water_level = options.height;
+        assert_eq!(options.build().unwrap().water_level(128, 32), None);
+        options.width = MAX_SIDE + 1;
+        assert!(options.build().is_none());
+    }
 
     #[test]
     fn palette_modes_keep_a_single_docked_layer_tab() {
