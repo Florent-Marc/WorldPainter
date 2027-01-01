@@ -135,11 +135,12 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   The cursor shows its outline. Relief tools also offer **Linear edge**,
   **Smooth edge**, and **Hard edge** profiles. The hard edge applies full
   strength inside the footprint.
-- Use an absolute path in **Save…**. Saving to a PNG writes a new 16-bit
-  grayscale image and preserves any existing file. To update an existing
-  `.wpt`, confirm **Replace project**. The editor writes the updated
-  project to a temporary file in the same folder before replacing the
-  original.
+- Use **Save…** and enter an absolute path for the first save.
+  Once a `.wpt` is open or saved, **Save** (Ctrl+S or Command+S) updates that
+  project. **Save As…** writes to another path and asks before replacing an
+  existing project. Project updates write to a temporary file in the same
+  folder before replacing the original. Saving to PNG creates a new 16-bit
+  grayscale image and leaves the active project path unchanged.
 
 Run the standalone terrain tests from the repository root.
 

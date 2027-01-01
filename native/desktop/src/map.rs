@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use worldpainter_terrain_core::{
     Biome, Bounds, Brush, BrushShape, BrushTip, Material, Terrain, TILE_SIZE,
 };
@@ -25,6 +25,7 @@ pub struct Map {
     tiles: HashMap<(u32, u32), Tile>,
     camera: Camera,
     terrain: Terrain,
+    project_path: Option<PathBuf>,
     demo: bool,
     last_dab: Option<Vec2>,
 }
@@ -83,6 +84,7 @@ impl Default for Map {
                 elevation(x as f32, z as f32)
             })
             .expect("valid demo dimensions"),
+            project_path: None,
             demo: true,
             last_dab: None,
         }
@@ -136,17 +138,20 @@ impl Map {
     }
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
-        let terrain = if is_project(path)? {
+        let project = is_project(path)?;
+        let terrain = if project {
             Terrain::open_project(path).map_err(|error| error.to_string())?
         } else {
             Terrain::open_png(path).map_err(|error| error.to_string())?
         };
         self.replace_terrain(terrain);
+        self.project_path = project.then(|| path.to_owned());
         Ok(())
     }
 
     pub fn replace_terrain(&mut self, terrain: Terrain) {
         self.terrain = terrain;
+        self.project_path = None;
         self.tiles.clear();
         self.demo = false;
         self.last_dab = None;
@@ -158,7 +163,9 @@ impl Map {
         if is_project(path)? {
             self.terrain
                 .save_project(path)
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            self.project_path = Some(path.to_owned());
+            Ok(())
         } else {
             self.terrain
                 .save_png(path)
@@ -166,11 +173,17 @@ impl Map {
         }
     }
 
+    pub fn project_path(&self) -> Option<&Path> {
+        self.project_path.as_deref()
+    }
+
     pub fn replace_project(&mut self, path: &Path) -> Result<(), String> {
         self.finish_stroke();
         self.terrain
             .replace_project(path)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        self.project_path = Some(path.to_owned());
+        Ok(())
     }
 
     pub fn export_snapshot(&mut self) -> Terrain {
@@ -564,6 +577,33 @@ pub fn biome_colour(biome: Biome) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_project_target_follows_open_save_and_terrain_replacement() {
+        let path = std::env::temp_dir().join(format!(
+            "worldpainter-desktop-save-{}.wpt",
+            std::process::id()
+        ));
+        let png = path.with_extension("png");
+        let mut map = Map::default();
+        map.replace_terrain(Terrain::from_fn(3, 5, |_, _| 64.0).unwrap());
+        assert_eq!(map.project_path(), None);
+        map.save(&path).unwrap();
+        assert_eq!(map.project_path(), Some(path.as_path()));
+        map.save(&png).unwrap();
+        assert_eq!(map.project_path(), Some(path.as_path()));
+        map.open(&png).unwrap();
+        assert_eq!(map.project_path(), None);
+        map.open(&path).unwrap();
+        assert_eq!(map.project_path(), Some(path.as_path()));
+        map.replace_terrain(Terrain::from_fn(5, 3, |_, _| 72.0).unwrap());
+        assert_eq!(map.project_path(), None);
+        map.replace_project(&path).unwrap();
+        assert_eq!(map.project_path(), Some(path.as_path()));
+        assert_eq!(Terrain::open_project(&path).unwrap().width(), 5);
+        std::fs::remove_file(png).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn cursor_keeps_its_world_position_when_zooming() {

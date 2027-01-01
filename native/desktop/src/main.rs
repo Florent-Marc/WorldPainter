@@ -230,6 +230,23 @@ impl Desktop {
         self.settings.layout.set_palette(mode);
     }
 
+    fn save_as(&mut self) {
+        self.file_action = Some(FileAction::Save);
+        self.file_error = None;
+        self.file_path.clear();
+    }
+
+    fn save_current(&mut self) {
+        if let Some(path) = self.map.project_path().map(Path::to_owned) {
+            self.world_status = Some(match self.map.replace_project(&path) {
+                Ok(()) => format!("Saved {}.", path.display()),
+                Err(error) => format!("Could not save {}. {error}", path.display()),
+            });
+        } else {
+            self.save_as();
+        }
+    }
+
     fn terrain_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             if ui.button("New…").clicked() {
@@ -241,10 +258,16 @@ impl Desktop {
                 self.file_error = None;
                 self.file_path.clear();
             }
-            if ui.button("Save…").clicked() {
-                self.file_action = Some(FileAction::Save);
-                self.file_error = None;
-                self.file_path.clear();
+            let save_label = if self.map.project_path().is_some() {
+                "Save"
+            } else {
+                "Save…"
+            };
+            if ui.button(save_label).clicked() {
+                self.save_current();
+            }
+            if self.map.project_path().is_some() && ui.button("Save As…").clicked() {
+                self.save_as();
             }
             if ui
                 .add_enabled(
@@ -789,6 +812,14 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_world_job();
+        if !self.importing
+            && self.file_action.is_none()
+            && self.new_terrain.is_none()
+            && self.replace_project.is_none()
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+        {
+            self.save_current();
+        }
         if let Some(status) = &self.world_status {
             egui::TopBottomPanel::bottom("export-status").show(ctx, |ui| {
                 ui.label(status);
