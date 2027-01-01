@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, RichText, WidgetText};
 use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
 use map::{BrushSettings, Map, Tool};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
     Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, Terrain, MAX_HEIGHT,
@@ -186,6 +186,7 @@ struct Desktop {
     new_terrain: Option<NewTerrain>,
     file_path: String,
     file_error: Option<String>,
+    replace_project: Option<PathBuf>,
     world_job: Option<Receiver<Result<WorldResult, String>>>,
     world_status: Option<String>,
     import_area: ChunkArea,
@@ -211,6 +212,7 @@ impl Desktop {
             new_terrain: None,
             file_path: String::new(),
             file_error: None,
+            replace_project: None,
             world_job: None,
             world_status: None,
             import_area: ChunkArea {
@@ -575,7 +577,7 @@ impl Desktop {
             ),
             FileAction::Save => (
                 "Save terrain",
-                "Save new file",
+                "Save",
                 "Use .wpt for heights, materials, water, biomes and woodland. PNG stores heights only.",
             ),
             FileAction::Export => (
@@ -656,6 +658,16 @@ impl Desktop {
                             });
                         }
                         FileAction::Open | FileAction::Save => {
+                            if matches!(action, FileAction::Save)
+                                && map::is_project(&path) == Ok(true)
+                                && path
+                                    .symlink_metadata()
+                                    .is_ok_and(|metadata| metadata.is_file())
+                            {
+                                self.file_error = None;
+                                self.replace_project = Some(path);
+                                return;
+                            }
                             let result = if matches!(action, FileAction::Open) {
                                 self.map.open(&path)
                             } else {
@@ -674,6 +686,36 @@ impl Desktop {
             });
         if !open {
             self.file_action = None;
+        }
+    }
+
+    fn replace_project_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = &self.replace_project else {
+            return;
+        };
+        let response = egui::Modal::new(egui::Id::new("replace-project")).show(ctx, |ui| {
+            ui.heading("Replace existing project?");
+            ui.label(path.display().to_string());
+            ui.horizontal(|ui| {
+                let replace = ui.button("Replace project").clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                replace
+            })
+            .inner
+        });
+        if response.inner {
+            match self.map.replace_project(path) {
+                Ok(()) => {
+                    self.file_action = None;
+                    self.world_status = Some("Project saved.".to_owned());
+                }
+                Err(error) => self.file_error = Some(error),
+            }
+            self.replace_project = None;
+        } else if response.should_close() {
+            self.replace_project = None;
         }
     }
 
@@ -809,6 +851,7 @@ impl eframe::App for Desktop {
             self.floating_palette(ctx);
         }
         self.file_dialog(ctx);
+        self.replace_project_dialog(ctx);
         self.new_terrain_dialog(ctx);
     }
 

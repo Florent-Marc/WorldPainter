@@ -166,6 +166,13 @@ impl Map {
         }
     }
 
+    pub fn replace_project(&mut self, path: &Path) -> Result<(), String> {
+        self.finish_stroke();
+        self.terrain
+            .replace_project(path)
+            .map_err(|error| error.to_string())
+    }
+
     pub fn export_snapshot(&mut self) -> Terrain {
         self.finish_stroke();
         self.terrain.export_snapshot()
@@ -430,7 +437,7 @@ impl Map {
     }
 }
 
-fn is_project(path: &Path) -> Result<bool, String> {
+pub fn is_project(path: &Path) -> Result<bool, String> {
     let extension = path
         .extension()
         .and_then(|value| value.to_str())

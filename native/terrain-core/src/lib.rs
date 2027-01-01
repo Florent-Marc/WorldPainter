@@ -2,6 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, Cursor, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::{DynamicImage, ImageBuffer, ImageFormat, ImageReader, Luma};
 
@@ -387,6 +388,43 @@ impl Terrain {
     }
 
     pub fn save_project(&self, path: &Path) -> io::Result<()> {
+        write_new(path, &self.project_bytes())
+    }
+
+    /// Replace an existing project after its new contents have been written and synced.
+    pub fn replace_project(&self, path: &Path) -> io::Result<()> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Expected a regular project file",
+            ));
+        }
+
+        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+        let (temp, mut file) = loop {
+            let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+            let name = format!(".worldpainter-{}-{sequence}.tmp", std::process::id());
+            let temp = path.with_file_name(name);
+            match OpenOptions::new().write(true).create_new(true).open(&temp) {
+                Ok(file) => break (temp, file),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        };
+        let result = file
+            .write_all(&self.project_bytes())
+            .and_then(|()| file.set_permissions(metadata.permissions()))
+            .and_then(|()| file.sync_all());
+        drop(file);
+        let result = result.and_then(|()| std::fs::rename(&temp, path));
+        if result.is_err() {
+            let _ = std::fs::remove_file(temp);
+        }
+        result
+    }
+
+    fn project_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 7) as usize);
         bytes.extend(TERRAIN_V4);
         bytes.extend(self.width.to_le_bytes());
@@ -398,7 +436,7 @@ impl Terrain {
             bytes.push(cell.biome as u8);
             bytes.push(cell.woodland);
         }
-        write_new(path, &bytes)
+        bytes
     }
 
     pub fn open_png(path: &Path) -> Result<Self, image::ImageError> {
@@ -797,6 +835,30 @@ mod tests {
         corrupt[18] = 255;
         std::fs::write(&path, corrupt).unwrap();
         assert!(Terrain::open_project(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn replace_project_updates_the_existing_file_without_creating_a_new_destination() {
+        let path =
+            std::env::temp_dir().join(format!("worldpainter-replace-{}.wpt", std::process::id()));
+        let original = Terrain::from_fn(3, 5, |_, _| 64.0).unwrap();
+        let updated = Terrain::from_fn(4, 6, |x, z| (70 + x + z) as f32).unwrap();
+        assert_eq!(
+            updated.replace_project(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        original.save_project(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            updated.save_project(&path).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        updated.replace_project(&path).unwrap();
+        let reloaded = Terrain::open_project(&path).unwrap();
+        assert_eq!((reloaded.width(), reloaded.depth()), (4, 6));
+        assert!(reloaded.cells().eq(updated.cells()));
         std::fs::remove_file(path).unwrap();
     }
 
