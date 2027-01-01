@@ -28,6 +28,24 @@ public class RoadTest {
     private final Road line = new Road(List.of(new Node(-5, 10), new Node(10, 10)), 3, Terrain.COBBLESTONE, false);
 
     @Test
+    public void hillSwitchbacksMeetGradeAndRadiusOrReportNoCandidate() {
+        addRoutingTerrain(2, (x, z) -> 70 + x / 8 + Math.abs(z - 64) / 8, false);
+        Node start = new Node(24, 64), finish = new Node(208, 64);
+        var options = new RoadSwitchbacks.Options(10, 12, 72);
+        var result = RoadSwitchbacks.plan(dimension, start, finish, line.defaultStyle(), options, () -> false);
+        assertNotNull(result);
+        assertTrue(result.road().curved());
+        assertTrue(result.length() >= 230);
+        assertTrue(result.gradePercent() <= 10.00000001);
+        assertTrue(result.radius() >= 12);
+        assertEquals(Integer.valueOf(73), result.road().nodeAt(0).elevation());
+        assertEquals(Integer.valueOf(96), result.road().nodeAt(result.road().segmentCount()).elevation());
+        assertTrue(result.cutDepth() > 0);
+        assertNull(RoadSwitchbacks.plan(dimension, start, finish, line.defaultStyle(),
+                new RoadSwitchbacks.Options(3, 96, 16), () -> false));
+    }
+
+    @Test
     public void retainingWallsFollowCutAndFillAndLeaveCrossingsOpen() {
         addRoutingTerrain(1, (x, z) -> z < 36 ? (x < 32 ? 82 : x < 48 ? 58 : 70) : z > 42 ? 58 : 70, false);
         Tile tile = dimension.getTileForEditing(0, 0);

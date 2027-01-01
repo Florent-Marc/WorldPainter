@@ -62,6 +62,9 @@ final class RoadTool extends AbstractOperation {
         automatic.addActionListener(e -> configureAutomaticRoute(false));
         automatic.setToolTipText("Find a route between two points using the terrain");
         panel.add(automatic);
+        JButton switchbacks = new JButton("Switchbacks…");
+        switchbacks.addActionListener(e -> configureSwitchbacks());
+        panel.add(switchbacks);
         routeStatus.setVisible(false);
         panel.add(routeStatus);
         JButton network = new JButton("Auto network…");
@@ -103,7 +106,7 @@ final class RoadTool extends AbstractOperation {
         mode.addActionListener(e -> {
             clearAutomaticRoute();
             resetPlacementSize();
-            routeStatus.setVisible(mode.getSelectedItem() == AUTO_ROUTE);
+            routeStatus.setVisible(mode.getSelectedItem() == AUTO_ROUTE || mode.getSelectedItem() == SWITCHBACKS);
             networkEditor.reset();
             networkEditor.panel().setVisible(mode.getSelectedItem() == AUTO_NETWORK);
         });
@@ -536,6 +539,7 @@ final class RoadTool extends AbstractOperation {
         }
         routeStart = null;
         routeFinish = null;
+        switchbackPreview = null;
         routeStatus.setText("Click the start point");
         view.repaint();
     }
@@ -562,9 +566,13 @@ final class RoadTool extends AbstractOperation {
         dimension.armSavePoint();
 
         Node start = routeStart;
+        if (mode.getSelectedItem() == SWITCHBACKS) {
+            searchSwitchbacks(dimension, snapshot, revision, start, clicked);
+            return;
+        }
         RoadNetworkEditor.Configuration settings = networkConfiguration();
         Road.Style style = settings.style();
-        routeWorker = new SwingWorker<>() {
+        routeWorker = new SwingWorker<RoadPlanner.Result, Void>() {
             @Override protected RoadPlanner.Result doInBackground() {
                 return RoadPlanner.plan(snapshot, start, clicked, settings.routing(), this::isCancelled);
             }
@@ -602,6 +610,83 @@ final class RoadTool extends AbstractOperation {
                 } catch (java.util.concurrent.ExecutionException e) {
                     org.slf4j.LoggerFactory.getLogger(RoadTool.class).error("Automatic route search failed", e.getCause());
                     routeStatus.setText("Route search failed");
+                }
+            }
+        };
+        routeWorker.execute();
+    }
+
+    private void configureSwitchbacks() {
+        JSpinner grade = new JSpinner(new SpinnerNumberModel(switchbackOptions.gradePercent(), 3, 35, 1));
+        JSpinner radius = new JSpinner(new SpinnerNumberModel(switchbackOptions.minimumRadius(), 4, 96, 1));
+        JSpinner reach = new JSpinner(new SpinnerNumberModel(switchbackOptions.sidewaysReach(), 16, 512, 8));
+        JPanel options = new JPanel(new GridLayout(0, 1, 0, 4));
+        options.add(setting("Maximum grade (%)", grade));
+        options.add(setting("Minimum bend radius (blocks)", radius));
+        options.add(setting("Sideways search distance (blocks)", reach));
+        options.add(new JLabel("Pick two ground points up to 4096 blocks apart."));
+        if (JOptionPane.showConfirmDialog(panel, options, "Hill switchbacks",
+                JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            switchbackOptions = new RoadSwitchbacks.Options((Integer) grade.getValue(), (Integer) radius.getValue(),
+                    (Integer) reach.getValue());
+            clearAutomaticRoute();
+            mode.setSelectedItem(SWITCHBACKS);
+        }
+    }
+
+    private void searchSwitchbacks(Dimension dimension, Dimension snapshot, long revision, Node start, Node finish) {
+        Road.Style style = chosenStyle();
+        var options = switchbackOptions;
+        routeWorker = new SwingWorker<RoadSwitchbacks.Result, Void>() {
+            @Override
+            protected RoadSwitchbacks.Result doInBackground() {
+                return RoadSwitchbacks.plan(snapshot, start, finish, style, options, this::isCancelled);
+            }
+
+            @Override
+            protected void done() {
+                if (routeWorker != this) {
+                    return;
+                }
+                routeWorker = null;
+                if (getDimension() != dimension || dimension.getChangeNo() != revision) {
+                    clearAutomaticRoute();
+                    return;
+                }
+                try {
+                    var result = get();
+                    if (result == null) {
+                        routeFinish = null;
+                        routeStatus.setText("No route meets these limits. Choose another finish or change the settings.");
+                        view.repaint();
+                        return;
+                    }
+                    switchbackPreview = result;
+                    view.repaint();
+                    String radius = Double.isFinite(result.radius())
+                            ? String.format(java.util.Locale.ROOT, "%.1f blocks", result.radius()) : "straight";
+                    String summary = String.format(java.util.Locale.ROOT,
+                            "<html>Length %.0f blocks · maximum grade %.2f%% · minimum radius %s<br>"
+                                    + "Orange: cut up to %.1f blocks · blue: fill up to %.1f blocks</html>",
+                            result.length(), result.gradePercent(), radius, result.cutDepth(), result.fillDepth());
+                    int answer = JOptionPane.showConfirmDialog(panel, new JLabel(summary), "Review hill switchbacks",
+                            JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE);
+                    clearAutomaticRoute();
+                    if (answer == JOptionPane.OK_OPTION && getDimension() == dimension && dimension.getChangeNo() == revision) {
+                        List<Road> edited = new ArrayList<>(roads());
+                        edited.add(result.road());
+                        mode.setSelectedItem(EDIT_ROAD);
+                        commit(edited, edited.size() - 1, 0);
+                    }
+                } catch (java.util.concurrent.CancellationException ignored) {
+                    clearAutomaticRoute();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    clearAutomaticRoute();
+                } catch (java.util.concurrent.ExecutionException e) {
+                    clearAutomaticRoute();
+                    routeStatus.setText("Switchback search failed");
+                    org.slf4j.LoggerFactory.getLogger(RoadTool.class).error("Switchback search failed", e.getCause());
                 }
             }
         };
@@ -1264,7 +1349,7 @@ final class RoadTool extends AbstractOperation {
         int initial = choice == ROUNDABOUT ? 12 : choice == RoadDetail.Kind.PARKING ? 4 : 6;
         int maximum = choice == ROUNDABOUT ? 96 : 16;
         detailSize.setModel(new SpinnerNumberModel(initial, choice == ROUNDABOUT ? 4 : 1, maximum, 1));
-        detailSize.setEnabled(choice != EDIT_ROAD && choice != ATTACH_RAMP && choice != AUTO_ROUTE && choice != AUTO_NETWORK && choice != RoadDetail.Kind.ARROW);
+        detailSize.setEnabled(choice != EDIT_ROAD && choice != ATTACH_RAMP && choice != AUTO_ROUTE && choice != SWITCHBACKS && choice != AUTO_NETWORK && choice != RoadDetail.Kind.ARROW);
     }
 
     private void placeRoundabout(Node centre) {
@@ -1349,7 +1434,7 @@ final class RoadTool extends AbstractOperation {
                 networkEditor.press(position(e), left);
                 return;
             }
-            if (mode.getSelectedItem() == AUTO_ROUTE) {
+            if (mode.getSelectedItem() == AUTO_ROUTE || mode.getSelectedItem() == SWITCHBACKS) {
                 if (left) {
                     autoRoutePoint(position(e));
                 } else {
@@ -1576,6 +1661,16 @@ final class RoadTool extends AbstractOperation {
                     }
                 }
             }
+            if (switchbackPreview != null) {
+                g.setStroke(new BasicStroke(3 / scale, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.setColor(new Color(0x61e3ba));
+                g.draw(switchbackPreview.road().path());
+                g.setStroke(new BasicStroke(2 / scale, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.setColor(new Color(0xff984d));
+                g.draw(switchbackPreview.cut());
+                g.setColor(new Color(0x55bfff));
+                g.draw(switchbackPreview.fill());
+            }
             if (!approachPreview.isEmpty()) {
                 g.setStroke(new BasicStroke(2 / scale, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
                         10, new float[] {5 / scale, 4 / scale}, 0));
@@ -1726,16 +1821,19 @@ final class RoadTool extends AbstractOperation {
     private static final String EDIT_ROAD = "Edit road";
     private static final String ATTACH_RAMP = "Attach ramp";
     private static final String AUTO_NETWORK = "Auto network";
+    private static final String SWITCHBACKS = "Switchbacks";
     private static final String AUTO_ROUTE = "Auto route";
     private static final String ROUNDABOUT = "Roundabout";
 
     private final JComboBox<Object> mode = new JComboBox<>(new Object[] {
-            EDIT_ROAD, AUTO_ROUTE, AUTO_NETWORK, ATTACH_RAMP, RoadDetail.Kind.CROSSWALK, RoadDetail.Kind.STOP, RoadDetail.Kind.ARROW,
+            EDIT_ROAD, AUTO_ROUTE, AUTO_NETWORK, SWITCHBACKS, ATTACH_RAMP, RoadDetail.Kind.CROSSWALK, RoadDetail.Kind.STOP, RoadDetail.Kind.ARROW,
             RoadDetail.Kind.PARKING, RoadDetail.Kind.ENTRANCE, ROUNDABOUT
     });
     private final JLabel routeStatus = new JLabel("Click the start point");
     private Node routeStart, routeFinish;
-    private SwingWorker<RoadPlanner.Result, Void> routeWorker;
+    private SwingWorker<?, Void> routeWorker;
+    private RoadSwitchbacks.Options switchbackOptions = new RoadSwitchbacks.Options(10, 12, 160);
+    private RoadSwitchbacks.Result switchbackPreview;
     private int preferredGrade = 15;
     private boolean avoidLongStraights = true;
     private final JSpinner detailSize = new JSpinner();

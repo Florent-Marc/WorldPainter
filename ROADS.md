@@ -121,3 +121,14 @@ roadside slopes** for a graded transition on the side without a wall.
 The map shows the potential wall footprint, and **3D preview…** shows
 the blocks that the Minecraft export places where the ground changes
 height. These settings are stored with the road or selected segment.
+
+### Hill switchbacks
+
+Use **Switchbacks…**, then click the start and finish on dry ground.
+Set the maximum grade, minimum bend radius and how far the search may
+range sideways. The tool compares rounded traverses and grades the
+road between the two ground elevations. Orange marks cuts and blue
+marks fill in the review. The settings constrain the proposed roadway.
+If no candidate fits, change the endpoints or expand the search.
+Accepting the preview creates an ordinary editable road with pinned
+end elevations. Use **Roadsides…** to add retaining walls where needed.
