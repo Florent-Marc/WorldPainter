@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
-    Biome, ChunkArea, Material, Terrain, MAX_HEIGHT, MIN_HEIGHT, TILE_SIZE,
+    Biome, BrushFalloff, BrushShape, ChunkArea, Material, Terrain, MAX_HEIGHT, MIN_HEIGHT,
+    TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -244,87 +245,6 @@ impl Desktop {
                     }
                 }
             }
-            if self.brush.tool != Tool::Pan {
-                ui.add(
-                    egui::DragValue::new(&mut self.brush.radius)
-                        .range(1..=128)
-                        .prefix("Radius "),
-                );
-                match self.brush.tool {
-                    Tool::Raise | Tool::Lower => {
-                        ui.add(
-                            egui::DragValue::new(&mut self.brush.strength)
-                                .range(0.5..=64.0)
-                                .prefix("Strength "),
-                        );
-                    }
-                    Tool::Smooth | Tool::Flatten => {
-                        ui.add(
-                            egui::DragValue::new(&mut self.brush.blend)
-                                .range(1..=100)
-                                .suffix("%"),
-                        );
-                        if self.brush.tool == Tool::Flatten {
-                            ui.add(
-                                egui::DragValue::new(&mut self.brush.target)
-                                    .range(MIN_HEIGHT..=MAX_HEIGHT)
-                                    .prefix("Y "),
-                            );
-                        }
-                    }
-                    Tool::Paint => {
-                        egui::ComboBox::from_id_salt("paint-material")
-                            .selected_text(format!("{:?}", self.brush.material))
-                            .show_ui(ui, |ui| {
-                                for material in [
-                                    Material::Automatic,
-                                    Material::Grass,
-                                    Material::Dirt,
-                                    Material::Stone,
-                                    Material::Sand,
-                                    Material::Gravel,
-                                ] {
-                                    ui.selectable_value(
-                                        &mut self.brush.material,
-                                        material,
-                                        format!("{material:?}"),
-                                    );
-                                }
-                            });
-                    }
-                    Tool::Water => {
-                        ui.add(
-                            egui::DragValue::new(&mut self.brush.water_level)
-                                .range(MIN_HEIGHT as i16..=MAX_HEIGHT as i16)
-                                .prefix("Water Y "),
-                        );
-                    }
-                    Tool::Biome => {
-                        egui::ComboBox::from_id_salt("paint-biome")
-                            .selected_text(self.brush.biome.label())
-                            .show_ui(ui, |ui| {
-                                for biome in Biome::ALL {
-                                    let label = if biome == Biome::Automatic {
-                                        RichText::new(biome.label())
-                                    } else {
-                                        RichText::new(biome.label()).color(map::biome_colour(biome))
-                                    };
-                                    ui.selectable_value(&mut self.brush.biome, biome, label);
-                                }
-                            });
-                    }
-                    Tool::Woodland => {
-                        ui.add(
-                            egui::DragValue::new(&mut self.brush.woodland)
-                                .range(0..=100)
-                                .prefix("Density ")
-                                .suffix("%"),
-                        )
-                        .on_hover_text("Use 0% to clear woodland");
-                    }
-                    Tool::Pan | Tool::Drain => {}
-                }
-            }
             ui.separator();
             if ui
                 .add_enabled(self.map.can_undo(), egui::Button::new("Undo"))
@@ -337,6 +257,128 @@ impl Desktop {
                 .clicked()
             {
                 self.map.redo();
+            }
+        });
+        if self.brush.tool == Tool::Pan {
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.add(
+                egui::DragValue::new(&mut self.brush.radius)
+                    .range(1..=128)
+                    .prefix("Radius "),
+            );
+            let shapes = [
+                (BrushShape::Circle, "Circle"),
+                (BrushShape::Square, "Square"),
+                (BrushShape::Diamond, "Diamond"),
+            ];
+            let shape_label = match self.brush.tip.shape {
+                BrushShape::Circle => "Circle",
+                BrushShape::Square => "Square",
+                BrushShape::Diamond => "Diamond",
+            };
+            egui::ComboBox::from_id_salt("brush-shape")
+                .selected_text(shape_label)
+                .show_ui(ui, |ui| {
+                    for (shape, label) in shapes {
+                        ui.selectable_value(&mut self.brush.tip.shape, shape, label);
+                    }
+                });
+            if matches!(
+                self.brush.tool,
+                Tool::Raise | Tool::Lower | Tool::Smooth | Tool::Flatten
+            ) {
+                let falloff_label = match self.brush.tip.falloff {
+                    BrushFalloff::Linear => "Linear edge",
+                    BrushFalloff::Smooth => "Smooth edge",
+                    BrushFalloff::Hard => "Hard edge",
+                };
+                egui::ComboBox::from_id_salt("brush-falloff")
+                    .selected_text(falloff_label)
+                    .show_ui(ui, |ui| {
+                        for (falloff, label) in [
+                            (BrushFalloff::Linear, "Linear edge"),
+                            (BrushFalloff::Smooth, "Smooth edge"),
+                            (BrushFalloff::Hard, "Hard edge"),
+                        ] {
+                            ui.selectable_value(&mut self.brush.tip.falloff, falloff, label);
+                        }
+                    });
+            }
+            match self.brush.tool {
+                Tool::Raise | Tool::Lower => {
+                    ui.add(
+                        egui::DragValue::new(&mut self.brush.strength)
+                            .range(0.5..=64.0)
+                            .prefix("Strength "),
+                    );
+                }
+                Tool::Smooth | Tool::Flatten => {
+                    ui.add(
+                        egui::DragValue::new(&mut self.brush.blend)
+                            .range(1..=100)
+                            .suffix("%"),
+                    );
+                    if self.brush.tool == Tool::Flatten {
+                        ui.add(
+                            egui::DragValue::new(&mut self.brush.target)
+                                .range(MIN_HEIGHT..=MAX_HEIGHT)
+                                .prefix("Y "),
+                        );
+                    }
+                }
+                Tool::Paint => {
+                    egui::ComboBox::from_id_salt("paint-material")
+                        .selected_text(format!("{:?}", self.brush.material))
+                        .show_ui(ui, |ui| {
+                            for material in [
+                                Material::Automatic,
+                                Material::Grass,
+                                Material::Dirt,
+                                Material::Stone,
+                                Material::Sand,
+                                Material::Gravel,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.brush.material,
+                                    material,
+                                    format!("{material:?}"),
+                                );
+                            }
+                        });
+                }
+                Tool::Water => {
+                    ui.add(
+                        egui::DragValue::new(&mut self.brush.water_level)
+                            .range(MIN_HEIGHT as i16..=MAX_HEIGHT as i16)
+                            .prefix("Water Y "),
+                    );
+                }
+                Tool::Biome => {
+                    egui::ComboBox::from_id_salt("paint-biome")
+                        .selected_text(self.brush.biome.label())
+                        .show_ui(ui, |ui| {
+                            for biome in Biome::ALL {
+                                let label = if biome == Biome::Automatic {
+                                    RichText::new(biome.label())
+                                } else {
+                                    RichText::new(biome.label()).color(map::biome_colour(biome))
+                                };
+                                ui.selectable_value(&mut self.brush.biome, biome, label);
+                            }
+                        });
+                }
+                Tool::Woodland => {
+                    ui.add(
+                        egui::DragValue::new(&mut self.brush.woodland)
+                            .range(0..=100)
+                            .prefix("Density ")
+                            .suffix("%"),
+                    )
+                    .on_hover_text("Use 0% to clear woodland");
+                }
+                Tool::Pan | Tool::Drain => {}
             }
         });
     }

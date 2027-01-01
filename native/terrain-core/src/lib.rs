@@ -119,6 +119,47 @@ pub enum Brush {
     Woodland(u8),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrushShape {
+    #[default]
+    Circle,
+    Square,
+    Diamond,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BrushFalloff {
+    #[default]
+    Linear,
+    Smooth,
+    Hard,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BrushTip {
+    pub shape: BrushShape,
+    pub falloff: BrushFalloff,
+}
+
+impl BrushTip {
+    fn weight(self, dx: f32, dz: f32, radius: f32) -> f32 {
+        let distance = match self.shape {
+            BrushShape::Circle => dx.hypot(dz),
+            BrushShape::Square => dx.abs().max(dz.abs()),
+            BrushShape::Diamond => dx.abs() + dz.abs(),
+        };
+        let linear = 1.0 - distance / radius;
+        if linear <= 0.0 {
+            return 0.0;
+        }
+        match self.falloff {
+            BrushFalloff::Linear => linear,
+            BrushFalloff::Smooth => linear * linear * (3.0 - 2.0 * linear),
+            BrushFalloff::Hard => 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cell {
     height: u16,
@@ -415,6 +456,17 @@ impl Terrain {
         strength: f32,
         brush: Brush,
     ) -> Option<Bounds> {
+        self.dab_with_tip((x, z), radius, strength, brush, BrushTip::default())
+    }
+
+    pub fn dab_with_tip(
+        &mut self,
+        (x, z): (f32, f32),
+        radius: u32,
+        strength: f32,
+        brush: Brush,
+        tip: BrushTip,
+    ) -> Option<Bounds> {
         self.stroke.as_ref()?;
         if !x.is_finite()
             || !z.is_finite()
@@ -435,7 +487,7 @@ impl Terrain {
         let mut pending = Vec::new();
         for row in z_min..=z_max {
             for column in x_min..=x_max {
-                let falloff = 1.0 - (x - (column as f32 + 0.5)).hypot(z - (row as f32 + 0.5)) / r;
+                let falloff = tip.weight(x - (column as f32 + 0.5), z - (row as f32 + 0.5), r);
                 if falloff <= 0.0 {
                     continue;
                 }
@@ -608,6 +660,45 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brush_tips_control_coverage_and_height_and_preserve_undo() {
+        let mut terrain = Terrain::from_fn(129, 8, |_, _| 70.0).unwrap();
+        for (shape, covers_corner) in [
+            (BrushShape::Circle, false),
+            (BrushShape::Square, true),
+            (BrushShape::Diamond, false),
+        ] {
+            terrain.begin_stroke();
+            terrain.dab_with_tip(
+                (126.5, 3.5),
+                4,
+                12.0,
+                Brush::Raise,
+                BrushTip {
+                    shape,
+                    falloff: BrushFalloff::Hard,
+                },
+            );
+            terrain.finish_stroke();
+            assert!((terrain.height(128, 3).unwrap() - 82.0).abs() < 0.01);
+            assert_eq!(terrain.height(123, 6).unwrap() > 71.0, covers_corner);
+            assert_eq!(
+                terrain.height(128, 5).unwrap() > 71.0,
+                shape != BrushShape::Diamond
+            );
+            assert!(terrain.undo().is_some());
+            assert!((terrain.height(128, 3).unwrap() - 70.0).abs() < 0.01);
+        }
+
+        let smooth = BrushTip {
+            falloff: BrushFalloff::Smooth,
+            ..BrushTip::default()
+        };
+        assert_eq!(smooth.weight(1.0, 0.0, 4.0), 0.84375);
+        assert_eq!(smooth.weight(3.0, 0.0, 4.0), 0.15625);
+        assert_eq!(smooth.weight(4.0, 0.0, 4.0), 0.0);
+    }
 
     #[test]
     fn grouped_brush_edits_restore_exact_samples_and_clear_redo_on_new_edit() {

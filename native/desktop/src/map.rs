@@ -2,7 +2,9 @@ use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, Texture
 
 use std::collections::HashMap;
 use std::path::Path;
-use worldpainter_terrain_core::{Biome, Bounds, Brush, Material, Terrain, TILE_SIZE};
+use worldpainter_terrain_core::{
+    Biome, Bounds, Brush, BrushShape, BrushTip, Material, Terrain, TILE_SIZE,
+};
 
 const SIZE: f32 = 512.0;
 const ROAD: &[(f32, f32)] = &[
@@ -45,6 +47,7 @@ pub enum Tool {
 pub struct BrushSettings {
     pub tool: Tool,
     pub radius: u32,
+    pub tip: BrushTip,
     pub strength: f32,
     pub blend: u32,
     pub target: f32,
@@ -59,6 +62,7 @@ impl Default for BrushSettings {
         Self {
             tool: Tool::Pan,
             radius: 16,
+            tip: BrushTip::default(),
             strength: 8.0,
             blend: 65,
             target: 70.0,
@@ -234,10 +238,13 @@ impl Map {
             } else {
                 point
             };
-            if let Some(bounds) = self
-                .terrain
-                .dab(at.x, at.y, settings.radius, strength, brush)
-            {
+            if let Some(bounds) = self.terrain.dab_with_tip(
+                (at.x, at.y),
+                settings.radius,
+                strength,
+                brush,
+                settings.tip,
+            ) {
                 self.invalidate(bounds);
             }
             self.last_dab = Some(at);
@@ -371,11 +378,26 @@ impl Map {
                 .flatten()
             {
                 if brush.tool != Tool::Pan {
-                    painter.circle_stroke(
-                        cursor,
-                        brush.radius as f32 * scale,
-                        Stroke::new(1.5_f32, Color32::WHITE),
-                    );
+                    let radius = brush.radius as f32 * scale;
+                    let stroke = Stroke::new(1.5, Color32::WHITE);
+                    match brush.tip.shape {
+                        BrushShape::Circle => painter.circle_stroke(cursor, radius, stroke),
+                        BrushShape::Square => painter.rect_stroke(
+                            Rect::from_center_size(cursor, Vec2::splat(2.0 * radius)),
+                            0.0,
+                            stroke,
+                            egui::StrokeKind::Middle,
+                        ),
+                        BrushShape::Diamond => painter.add(egui::Shape::closed_line(
+                            vec![
+                                cursor + Vec2::new(0.0, -radius),
+                                cursor + Vec2::new(radius, 0.0),
+                                cursor + Vec2::new(0.0, radius),
+                                cursor + Vec2::new(-radius, 0.0),
+                            ],
+                            stroke,
+                        )),
+                    };
                 }
                 painter.text(
                     rect.left_bottom() + Vec2::new(12.0, -12.0),

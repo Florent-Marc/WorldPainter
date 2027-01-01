@@ -125,6 +125,10 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   values span Y −64 to 320 and preserve all sample values on round-trip.
 - Choose **Raise** or **Lower**, set radius and strength, and click or
   drag. Each stroke is one step in **Undo** and **Redo**.
+- Choose a **Circle**, **Square**, or **Diamond** footprint for any brush.
+  The cursor shows its outline. Relief tools also offer **Linear edge**,
+  **Smooth edge**, and **Hard edge** profiles. The hard edge applies full
+  strength inside the footprint.
 - **Save…** with a PNG path writes a new 16-bit grayscale PNG. Existing files are
   preserved. Use an absolute path in the file dialog.
 
