@@ -52,5 +52,5 @@ A successful push build on `master` publishes a GitHub prerelease with a
 the extracted `WorldPainter` directory in a graphical session with Java 17.
 
 ```sh
-java -cp "lib/*" org.pepsoft.worldpainter.Main
+java -jar WorldPainter.jar
 ```

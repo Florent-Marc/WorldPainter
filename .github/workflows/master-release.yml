@@ -11,10 +11,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
@@ -28,9 +28,23 @@ jobs:
             -DincludeScope=runtime -DoutputDirectory="$bundle/lib"
           cp WPGUI/target/WPGUI-*.jar "$bundle/lib/"
           cp ../LICENSE "$bundle/"
+          cd "$bundle"
+          # WorldPainter's offline Dynmap classes must precede upstream Dynmap.
+          previewer=(lib/WPDynmapPreviewer-*.jar)
+          test -f "${previewer[0]}"
+          {
+            printf 'Main-Class: org.pepsoft.worldpainter.Main\n'
+            printf 'Class-Path: %s\n' "${previewer[0]}"
+            for dependency in lib/*.jar; do
+              if [[ "$dependency" != "${previewer[0]}" ]]; then
+                printf '  %s\n' "$dependency"
+              fi
+            done
+          } > "$RUNNER_TEMP/worldpainter-manifest.mf"
+          jar --create --file WorldPainter.jar --manifest "$RUNNER_TEMP/worldpainter-manifest.mf"
           cd "$RUNNER_TEMP"
           zip -qr "$GITHUB_WORKSPACE/WorldPainter-java17.zip" WorldPainter
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: WorldPainter-java17
           path: WorldPainter-java17.zip
@@ -43,7 +57,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           name: WorldPainter-java17
       - name: Publish prerelease
@@ -58,4 +72,4 @@ jobs:
           gh release create "$tag" WorldPainter-java17.zip \
             --target "$GITHUB_SHA" --title "Master ${GITHUB_SHA:0:12}" \
             --prerelease --latest=false \
-            --notes "Automated build of commit $GITHUB_SHA. Extract the ZIP, open a terminal in the WorldPainter folder, and run with Java 17: \`java -cp \"lib/*\" org.pepsoft.worldpainter.Main\`."
+            --notes "Automated build of commit $GITHUB_SHA. Extract the ZIP, open a terminal in the WorldPainter folder, and run with Java 17: \`java -jar WorldPainter.jar\`."
