@@ -141,6 +141,11 @@ public final class DimensionSnapshot extends Dimension { // This cannot be an RO
     }
 
     @Override
+    public Tile getTile(int x, int y) {
+        return getTile(new Point(x, y));
+    }
+
+    @Override
     public Tile getTile(Point coords) {
         // In theory this is not correct, since the dimension might have gained
         // or lost tiles in the mean time. However the expected usage pattern

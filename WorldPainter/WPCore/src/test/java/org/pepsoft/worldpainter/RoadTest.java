@@ -491,6 +491,48 @@ public class RoadTest {
         assertSame(Material.STONE_BRICKS, centre.getMaterial(12, 70, 8));
     }
 
+    @Test
+    public void automaticBridgeApproachesRespectGradeAndJoinAnExistingRoad() {
+        addRoutingTerrain(3, (x, y) -> 64, false);
+        Road bridge = new Road(List.of(new Node(100, 64), new Node(200, 64)), 7, Terrain.COBBLESTONE, false)
+                .withStructures(new RoadStructures.Options(false, new RoadStructures.Bridge(72, 0, true), null));
+        Road destination = line.withNodes(List.of(new Node(280, 64), new Node(340, 64)));
+        List<Road> roads = List.of(bridge, destination);
+        dimension.registerUndoManager(new UndoManager());
+        Dimension snapshot = dimension.getSnapshot();
+        var result = RoadApproaches.plan(snapshot, roads, 0, new RoadApproaches.Options(10, 104));
+        assertEquals(2, result.size());
+        for (var approach : result) {
+            assertEquals(RoadApproaches.Status.READY, approach.status());
+            assertTrue(approach.grade() <= 10);
+            assertEquals(Integer.valueOf(72), approach.road().nodes().get(0).elevation());
+        }
+        assertEquals(1, result.get(1).destinationRoad());
+        var applied = RoadApproaches.apply(roads, 0, result);
+        assertEquals(4, applied.size());
+        assertEquals(applied.get(0).nodes().get(0).junction(), applied.get(2).nodes().get(0).junction());
+        var last = applied.get(3).nodeAt(applied.get(3).segmentCount());
+        assertEquals(applied.get(1).nodes().get(0).junction(), last.junction());
+        assertNotNull(last.junction());
+        assertTrue(RoadApproaches.plan(snapshot, applied, 0, new RoadApproaches.Options(10, 104)).stream()
+                .allMatch(a -> a.status() == RoadApproaches.Status.ALREADY_LINKED));
+        assertNull(bridge.nodes().get(0).junction());
+    }
+
+    @Test
+    public void automaticTunnelApproachKeepsPinnedFloorAndReportsShortSearch() {
+        addRoutingTerrain(3, (x, y) -> 64, false);
+        Road tunnel = new Road(List.of(new Node(100, 64, 59, null, null), new Node(200, 64)), 7, Terrain.COBBLESTONE, false)
+                .withTunnel(new RoadTunnel.Options(5, RoadTunnel.Lining.STONE_BRICKS, true));
+        List<Road> roads = List.of(tunnel);
+        var shortSearch = RoadApproaches.plan(dimension, roads, 0, new RoadApproaches.Options(8, 24));
+        assertEquals(RoadApproaches.Status.UNREACHABLE, shortSearch.get(0).status());
+        var result = RoadApproaches.plan(dimension, roads, 0, new RoadApproaches.Options(8, 88));
+        assertEquals(RoadApproaches.Status.READY, result.get(0).status());
+        assertEquals(Integer.valueOf(59), result.get(0).road().nodes().get(0).elevation());
+        assertTrue(result.get(0).grade() <= 8);
+    }
+
     private void addRoutingTerrain(int tileCount, java.util.function.IntBinaryOperator height, boolean waterBarrier) {
         for (int tileX = 0; tileX < tileCount; tileX++) {
             Tile tile = new Tile(tileX, 0, -64, 320);

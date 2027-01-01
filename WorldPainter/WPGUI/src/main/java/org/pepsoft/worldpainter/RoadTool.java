@@ -78,6 +78,10 @@ final class RoadTool extends AbstractOperation {
         panel.add(tunnelButton);
         bridgeButton.addActionListener(e -> configureBridge());
         panel.add(bridgeButton);
+        approachesButton.addActionListener(e -> configureApproaches());
+        panel.add(approachesButton);
+        inspectionButton.addActionListener(e -> inspectRoad());
+        panel.add(inspectionButton);
         rampButton.addActionListener(e -> configureRamp());
         panel.add(rampButton);
         panel.add(halfSteps);
@@ -244,6 +248,12 @@ final class RoadTool extends AbstractOperation {
     }
 
     @Override public void interrupt() {
+        if (approachWorker != null) {
+            approachWorker.cancel(true);
+            approachWorker = null;
+            approachesButton.setText("Auto approaches…");
+        }
+        approachPreview = List.of();
         clearAutomaticRoute();
         networkEditor.reset();
         dragging = -1;
@@ -281,6 +291,9 @@ final class RoadTool extends AbstractOperation {
         Road selectedRoad = selected >= 0 ? roads.get(selected) : null;
         boolean ordinary = selectedRoad != null && !selectedRoad.loop() && selectedRoad.motorway() == null
                 && selectedRoad.tunnel() == null;
+        approachesButton.setEnabled(openRoad && selectedRoad != null
+                && (selectedRoad.tunnel() != null || selectedRoad.structures().bridge() != null));
+        inspectionButton.setEnabled(selectedRoad != null && selectedRoad.segmentCount() > 0);
         boolean noStructure = selectedRoad == null || (selectedRoad.structures().bridge() == null && selectedRoad.structures().ramp() == null);
         tunnelButton.setEnabled(openRoad && selectedRoad.motorway() == null && noStructure);
         motorwayButton.setEnabled(selectedRoad == null || (!selectedRoad.loop() && selectedRoad.tunnel() == null && noStructure));
@@ -628,6 +641,111 @@ final class RoadTool extends AbstractOperation {
                 updating = false;
             }
             select(-1);
+        }
+    }
+
+    private void configureApproaches() {
+        if (selected < 0 || approachWorker != null) {
+            return;
+        }
+        JSpinner grade = new JSpinner(new SpinnerNumberModel(10, 3, 35, 1));
+        JSpinner length = new JSpinner(new SpinnerNumberModel(176, 16, 512, 8));
+        JPanel options = new JPanel(new GridLayout(2, 1, 0, 3));
+        options.add(setting("Maximum grade (%)", grade));
+        options.add(setting("Search length (blocks)", length));
+        if (JOptionPane.showConfirmDialog(panel, options, "Automatic road approaches", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
+            return;
+        }
+        Dimension dimension = getDimension();
+        long revision = dimension.getChangeNo();
+        Dimension snapshot = dimension.getSnapshot();
+        dimension.armSavePoint();
+        List<Road> original = roads();
+        int index = selected;
+        var settings = new RoadApproaches.Options((Integer) grade.getValue(), (Integer) length.getValue());
+        approachesButton.setEnabled(false);
+        approachesButton.setText("Finding approaches…");
+        approachWorker = new SwingWorker<>() {
+            @Override protected List<RoadApproaches.Approach> doInBackground() {
+                return RoadApproaches.plan(snapshot, original, index, settings);
+            }
+
+            @Override protected void done() {
+                if (approachWorker != this) {
+                    return;
+                }
+                approachWorker = null;
+                approachesButton.setText("Auto approaches…");
+                approachesButton.setEnabled(true);
+                if (dimension != getDimension() || revision != dimension.getChangeNo() || index != selected) {
+                    return;
+                }
+                try {
+                    reviewApproaches(original, index, get());
+                } catch (java.util.concurrent.ExecutionException e) {
+                    org.slf4j.LoggerFactory.getLogger(RoadTool.class).error("Could not plan road approaches", e.getCause());
+                    JOptionPane.showMessageDialog(panel, "Could not plan approaches for this road.");
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } catch (java.util.concurrent.CancellationException ignored) {
+                    // The operation has been changed or cancelled.
+                }
+            }
+        };
+        approachWorker.execute();
+    }
+
+    private void reviewApproaches(List<Road> original, int index, List<RoadApproaches.Approach> result) {
+        approachPreview = result.stream().filter(a -> a.status() == RoadApproaches.Status.READY).map(RoadApproaches.Approach::road).toList();
+        view.repaint();
+        JPanel review = new JPanel(new GridLayout(0, 1, 0, 3));
+        List<JCheckBox> choices = new ArrayList<>();
+        for (int i = 0; i < result.size(); i++) {
+            var approach = result.get(i);
+            String end = i == 0 ? "Start" : "Finish";
+            String summary = switch (approach.status()) {
+                case READY -> String.format(java.util.Locale.ROOT, "%s · %.0f blocks · %.1f%% grade%s", end,
+                        approach.length(), approach.grade(), approach.destinationRoad() >= 0 ? " · joins a road" : "");
+                case ALREADY_LINKED -> end + " already has a road connection";
+                case UNREACHABLE -> end + " has no dry approach within these settings";
+            };
+            JCheckBox choice = new JCheckBox(summary, approach.status() == RoadApproaches.Status.READY);
+            choice.setEnabled(approach.status() == RoadApproaches.Status.READY);
+            choices.add(choice);
+            review.add(choice);
+        }
+        try {
+            if (JOptionPane.showConfirmDialog(panel, review, "Review road approaches", JOptionPane.OK_CANCEL_OPTION,
+                    JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+                List<RoadApproaches.Approach> accepted = new ArrayList<>();
+                for (int i = 0; i < choices.size(); i++) {
+                    if (choices.get(i).isSelected()) {
+                        accepted.add(result.get(i));
+                    }
+                }
+                if (!accepted.isEmpty()) {
+                    commit(RoadApproaches.apply(original, index, accepted), index, point);
+                }
+            }
+        } finally {
+            approachPreview = List.of();
+            view.repaint();
+        }
+    }
+
+    private void inspectRoad() {
+        if (selected < 0 || roads().get(selected).segmentCount() == 0) {
+            return;
+        }
+        Object[] positions = {"Start", "Middle", "Finish"};
+        int answer = JOptionPane.showOptionDialog(panel, "Choose where to start the local 3D view.", "Road 3D preview",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, positions, positions[1]);
+        if (answer >= 0) {
+            Dimension dimension = getDimension();
+            Dimension snapshot = dimension.getSnapshot();
+            dimension.armSavePoint();
+            RoadInspection.open(view, snapshot, roads(), selected, answer / 2.0);
         }
     }
 
@@ -1162,6 +1280,14 @@ final class RoadTool extends AbstractOperation {
                     }
                 }
             }
+            if (!approachPreview.isEmpty()) {
+                g.setStroke(new BasicStroke(2 / scale, BasicStroke.CAP_BUTT, BasicStroke.JOIN_ROUND,
+                        10, new float[] {5 / scale, 4 / scale}, 0));
+                g.setColor(new Color(0x66f5ce));
+                for (Road approach : approachPreview) {
+                    g.draw(approach.path());
+                }
+            }
             networkEditor.paint(g, scale);
             if (routeStart != null) {
                 paintRouteAnchor(g, routeStart, scale, new Color(0x43f2be));
@@ -1293,6 +1419,10 @@ final class RoadTool extends AbstractOperation {
     private int selected = -1, dragging = -1, point = -1;
     private final JButton motorwayButton = new JButton("Motorway…");
     private RoadMotorway.Options draftMotorway;
+    private final JButton approachesButton = new JButton("Auto approaches…");
+    private final JButton inspectionButton = new JButton("3D preview…");
+    private SwingWorker<List<RoadApproaches.Approach>, Void> approachWorker;
+    private List<Road> approachPreview = List.of();
     private final JButton bridgeButton = new JButton("Bridge…");
     private final JButton rampButton = new JButton("Ramp…");
     private final JCheckBox halfSteps = new JCheckBox("Half-block steps");
