@@ -15,13 +15,18 @@ import java.util.stream.DoubleStream;
 
 /** Terrain and proposed road elevation against distance along the centreline. */
 final class RoadProfile extends JPanel {
-    RoadProfile(List<RoadGrade.Vertex> vertices, boolean graded, RoadTunnel.Options tunnel, boolean bridge, boolean halfSteps) {
+    RoadProfile() {
+        setPreferredSize(new Dimension(560, 240));
+    }
+
+    void update(List<RoadGrade.Vertex> vertices, boolean graded, RoadTunnel.Options tunnel, boolean bridge,
+                int gradeLimit) {
         this.vertices = vertices;
         this.graded = graded;
         this.tunnel = tunnel;
         this.bridge = bridge;
-        this.halfSteps = halfSteps;
-        setPreferredSize(new Dimension(560, 240));
+        this.gradeLimit = gradeLimit;
+        repaint();
     }
 
     @Override
@@ -53,16 +58,16 @@ final class RoadProfile extends JPanel {
                 g.setColor(LOW_COVER_COLOUR);
                 g.drawString("Thin or missing cover", left + 245, 20);
             }
-            if (bridge || halfSteps) {
+            if (bridge) {
                 g.setColor(LOW_COVER_COLOUR);
-                g.drawString(bridge ? "Ground reaches deck" : "Steep grade", left + 160, 20);
+                g.drawString("Ground reaches deck", left + 160, 20);
             }
             g.setColor(getForeground());
             g.drawString(String.format(Locale.ROOT, "%.1f", max), 6, top + 5);
             g.drawString(String.format(Locale.ROOT, "%.1f", min), 6, top + height);
             g.drawLine(left, top, left, top + height);
             g.drawLine(left, top + height, left + width, top + height);
-            g.drawString(String.format(Locale.ROOT, "Distance (blocks) · %.0f total", distance), left, top + height + 24);
+            g.drawString(String.format(Locale.ROOT, "Distance (blocks) · %.0f total   ·   Red above %d%%", distance, gradeLimit), left, top + height + 24);
             g.setStroke(new BasicStroke(2));
             draw(g, RoadGrade.Vertex::terrain, left, top, width, height, distance, min, max);
             if (graded) {
@@ -82,17 +87,20 @@ final class RoadProfile extends JPanel {
                     }
                 }
             }
-            if (bridge || halfSteps) {
-                g.setColor(LOW_COVER_COLOUR);
-                for (int i = 1; i < vertices.size(); i++) {
-                    RoadGrade.Vertex v = vertices.get(i), previous = vertices.get(i - 1);
-                    boolean warning = bridge ? v.terrain() >= v.road()
-                            : Math.abs(v.road() - previous.road()) > 0.5 * (v.distance() - previous.distance());
-                    if (warning && Double.isFinite(v.road())) {
-                        int x = left + (int) Math.round(v.distance() / Math.max(1, distance) * width);
-                        int y = top + (int) Math.round((max == min ? 0.5 : (max - v.road()) / (max - min)) * height);
-                        g.fillOval(x - 2, y - 2, 5, 5);
-                    }
+            for (int i = 1; i < vertices.size(); i++) {
+                RoadGrade.Vertex v = vertices.get(i), previous = vertices.get(i - 1);
+                double elevation = graded ? v.road() : v.terrain();
+                if (v.gradeFrom(previous, graded) > gradeLimit) {
+                    g.setColor(STEEP_COLOUR);
+                    int x1 = chartX(previous.distance(), distance, left, width);
+                    int y1 = chartY(graded ? previous.road() : previous.terrain(), min, max, top, height);
+                    g.drawLine(x1, y1, chartX(v.distance(), distance, left, width),
+                            chartY(elevation, min, max, top, height));
+                } else if (bridge && v.terrain() >= v.road()) {
+                    g.setColor(LOW_COVER_COLOUR);
+                    int x = chartX(v.distance(), distance, left, width);
+                    int y = chartY(elevation, min, max, top, height);
+                    g.fillOval(x - 2, y - 2, 5, 5);
                 }
             }
         } finally {
@@ -122,9 +130,19 @@ final class RoadProfile extends JPanel {
         g.draw(line);
     }
 
-    private final List<RoadGrade.Vertex> vertices;
-    private final boolean graded, bridge, halfSteps;
-    private final RoadTunnel.Options tunnel;
+    private static int chartX(double station, double distance, int left, int width) {
+        return left + (int) Math.round(station / Math.max(1, distance) * width);
+    }
+
+    private static int chartY(double elevation, double min, double max, int top, int height) {
+        return top + (int) Math.round((max == min ? 0.5 : (max - elevation) / (max - min)) * height);
+    }
+
+    private List<RoadGrade.Vertex> vertices = List.of();
+    private boolean graded, bridge;
+    private int gradeLimit;
+    private RoadTunnel.Options tunnel;
+    static final Color STEEP_COLOUR = new Color(0xe13f2a);
     private static final Color ROOF_COLOUR = new Color(0x825bb1);
     private static final Color LOW_COVER_COLOUR = new Color(0xbe3c29);
     private static final Color ROAD_COLOUR = new Color(0x287baa);

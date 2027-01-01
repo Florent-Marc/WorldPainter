@@ -27,6 +27,37 @@ public class RoadTest {
     private final Road line = new Road(List.of(new Node(-5, 10), new Node(10, 10)), 3, Terrain.COBBLESTONE, false);
 
     @Test
+    public void roundaboutEntranceFollowsDragAndRebuildsCrossing() {
+        var junction = java.util.UUID.randomUUID();
+        Road ring = Road.roundabout(40, 40, 16, line.defaultStyle(), false, false);
+        var points = new java.util.ArrayList<>(ring.nodes());
+        Node east = points.get(0);
+        points.set(0, new Node(east.x(), east.y(), 70, junction, null));
+        ring = ring.withNodes(points);
+        Road approach = line.withNodes(List.of(new Node(78, 40), points.get(0)));
+        List<Road> original = List.of(ring, approach);
+        List<Road> moved = Road.slideRoundaboutEntrance(original, junction, 40.5, 65.5);
+        assertEquals(40, moved.get(1).nodeAt(1).x());
+        assertEquals(56, moved.get(1).nodeAt(1).y());
+        assertEquals(Integer.valueOf(70), moved.get(1).nodeAt(1).elevation());
+        assertNull(moved.get(0).nodeAt(0).junction());
+        assertEquals(junction, moved.get(0).nodeAt(4).junction());
+        var crossings = RoadRamp.layout(moved).crossings();
+        assertTrue(crossings.get(0).contains(40.9, 56.4));
+        assertFalse(crossings.get(0).contains(56.5, 40.5));
+        assertEquals(junction, original.get(0).nodeAt(0).junction());
+    }
+
+    @Test
+    public void gradeReportsSteepnessAtTheSameMapCoordinatesAsTheProfile() {
+        RoadGrade.Vertex start = new RoadGrade.Vertex(10.5, 20.5, 0, 60, 70);
+        RoadGrade.Vertex finish = new RoadGrade.Vertex(14.5, 20.5, 4, 62, 69);
+        assertEquals(25, finish.gradeFrom(start, true), 0);
+        assertEquals(50, finish.gradeFrom(start, false), 0);
+        assertTrue(Double.isNaN(start.gradeFrom(start, true)));
+    }
+
+    @Test
     public void exportOnlyTouchesSelectedTilesAndRollsBack() {
         dimension.addTile(new Tile(-1, 0, -64, 320));
         dimension.addTile(new Tile(0, 0, -64, 320));

@@ -56,7 +56,7 @@ public final class RoadGrade {
         }
         for (int i = 0; i < heights.length; i++) {
             Sample sample = samples.get(i);
-            vertices.add(new Vertex(sample.distance, sample.height == -Float.MAX_VALUE ? Double.NaN : sample.height, heights[i]));
+            vertices.add(new Vertex(sample.x, sample.y, sample.distance, sample.height == -Float.MAX_VALUE ? Double.NaN : sample.height, heights[i]));
         }
         for (int i = 1; i < heights.length; i++) {
             if (Double.isFinite(heights[i - 1]) && Double.isFinite(heights[i])) {
@@ -100,7 +100,13 @@ public final class RoadGrade {
         return List.copyOf(vertices);
     }
 
-    public record Vertex(double distance, double terrain, double road) {}
+    public record Vertex(double x, double y, double distance, double terrain, double road) {
+        public double gradeFrom(Vertex previous, boolean graded) {
+            double length = distance - previous.distance;
+            double rise = graded ? road - previous.road : terrain - previous.terrain;
+            return length > 0 ? 100 * Math.abs(rise) / length : Double.NaN;
+        }
+    }
 
     private static Sample sample(Dimension dimension, double x, double y, double distance) {
         return new Sample(x, y, distance, dimension.getHeightAt((int) Math.floor(x), (int) Math.floor(y)));

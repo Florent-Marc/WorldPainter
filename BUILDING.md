@@ -58,3 +58,9 @@ java -jar WPGUI/target/WorldPainter.jar
 GitHub Actions publishes the same `WorldPainter.jar` as a prerelease after
 each successful push build on `master`. Run the downloaded file with
 `java -jar WorldPainter.jar`.
+
+The `feature/editable-roads` branch publishes separate `roads-*` prereleases.
+For Windows x64, both channels also provide a per-user MSI with Java 17
+included. Run the MSI, then open WorldPainter from the Start menu or
+desktop shortcut. The roads preview installs under the name
+**WorldPainter Roads**.

@@ -275,6 +275,68 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         return edited;
     }
 
+    /** Slides a shared entrance along its roundabout and moves every approach using that junction. */
+    public static List<Road> slideRoundaboutEntrance(List<Road> roads, UUID junction, double x, double y) {
+        if (junction == null) {
+            return null;
+        }
+        for (int i = 0; i < roads.size(); i++) {
+            Road ring = roads.get(i);
+            if (!ring.loop) {
+                continue;
+            }
+            int oldIndex = -1;
+            for (int j = 0; j < ring.nodes.size(); j++) {
+                if (junction.equals(ring.nodes.get(j).junction)) {
+                    oldIndex = j;
+                    break;
+                }
+            }
+            if (oldIndex < 0) {
+                continue;
+            }
+            int segment = 0;
+            RoadDetail.Projection nearest = null;
+            for (int j = 0; j < ring.segmentCount(); j++) {
+                var projection = new RoadDetail.Alignment(ring.path(j, j + 1)).project(x, y);
+                if (nearest == null || projection.distanceSquared() < nearest.distanceSquared()) {
+                    nearest = projection;
+                    segment = j;
+                }
+            }
+            Road split = ring.insertPoint(segment, nearest.fraction());
+            var frame = new RoadDetail.Alignment(ring.path(segment, segment + 1)).frame(nearest.fraction());
+            Node start = ring.nodeAt(segment);
+            int next = (segment + 1) % split.nodes.size();
+            int targetIndex = split == ring && start.x == (int) Math.floor(frame.x())
+                    && start.y == (int) Math.floor(frame.y()) ? segment : next;
+            Node target = split.nodes.get(targetIndex);
+            if (target.junction != null) {
+                return roads;
+            }
+            int formerIndex = split != ring && oldIndex > segment ? oldIndex + 1 : oldIndex;
+            Node former = split.nodes.get(formerIndex);
+            List<Node> ringNodes = new ArrayList<>(split.nodes);
+            ringNodes.set(formerIndex, new Node(former.x, former.y, former.elevation, null, former.style, former.details));
+            Integer elevation = target.elevation != null ? target.elevation : former.elevation;
+            ringNodes.set(targetIndex, new Node(target.x, target.y, elevation, junction, target.style, target.details));
+            List<Road> edited = new ArrayList<>(roads);
+            edited.set(i, split.withNodes(ringNodes));
+            for (int j = 0; j < edited.size(); j++) {
+                if (j != i) {
+                    Road approach = edited.get(j);
+                    List<Node> points = approach.nodes.stream().map(node -> junction.equals(node.junction)
+                            ? new Node(target.x, target.y, elevation, junction, node.style, node.details) : node).toList();
+                    if (!points.equals(approach.nodes)) {
+                        edited.set(j, approach.withNodes(points));
+                    }
+                }
+            }
+            return edited;
+        }
+        return null;
+    }
+
     public Path2D.Double path() {
         return path(0, segmentCount());
     }

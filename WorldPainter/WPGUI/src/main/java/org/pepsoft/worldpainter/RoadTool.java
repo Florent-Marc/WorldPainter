@@ -10,8 +10,11 @@ import javax.swing.event.PopupMenuListener;
 import java.awt.*;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.awt.geom.Ellipse2D;
 import java.awt.geom.Area;
+import java.awt.geom.Path2D;
 import java.util.UUID;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -27,6 +30,7 @@ final class RoadTool extends AbstractOperation {
         setView(view);
         networkEditor = new RoadNetworkEditor(view, this::networkConfiguration, this::addNetwork);
         panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        profileGradeLimit.addChangeListener(e -> refreshProfile());
         JComboBox<String> presets = new JComboBox<>(new String[] {
                 "Apply preset…", "Village street", "Two-lane road", "Country road"
         });
@@ -244,6 +248,9 @@ final class RoadTool extends AbstractOperation {
     @Override protected void deactivate() {
         getView().removeMouseListener(mouse);
         getView().removeMouseMotionListener(mouse);
+        if (profileDialog != null) {
+            profileDialog.dispose();
+        }
         select(-1);
     }
 
@@ -259,6 +266,7 @@ final class RoadTool extends AbstractOperation {
         dragging = -1;
         ringDragStart = null;
         preview = null;
+        scheduleProfileUpdate();
         getView().repaint();
     }
 
@@ -284,7 +292,8 @@ final class RoadTool extends AbstractOperation {
         selected = index >= 0 && index < roads.size() ? index : -1;
         point = selected >= 0 && nodeIndex < roads.get(selected).nodes().size() ? nodeIndex : -1;
         elevation.setEnabled(point >= 0 && roads.get(selected).structures().bridge() == null);
-        profile.setEnabled(selected >= 0);
+        profile.setEnabled(selected >= 0 && roads.get(selected).segmentCount() > 0);
+        scheduleProfileUpdate();
         remove.setEnabled(selected >= 0);
         radiusButton.setEnabled(selected >= 0 && roads.get(selected).loop());
         boolean openRoad = selected >= 0 && !roads.get(selected).loop() && roads.get(selected).segmentCount() > 0;
@@ -906,18 +915,74 @@ final class RoadTool extends AbstractOperation {
     }
 
     private void showProfile() {
-        if (selected < 0 || roads().get(selected).nodes().size() < 2) {
+        if (selected < 0 || roads().get(selected).segmentCount() == 0) {
             return;
         }
-        Road road = RoadRamp.layout(roads()).roads().get(selected);
-        List<RoadGrade.Vertex> vertices = new RoadGrade(getDimension(), road).vertices();
-        RoadStructures.Bridge bridge = road.structures().bridge();
-        if (bridge != null) {
-            vertices = vertices.stream().map(vertex -> new RoadGrade.Vertex(vertex.distance(), vertex.terrain(), bridge.elevation())).toList();
+        if (profileDialog != null) {
+            profileDialog.toFront();
+            return;
         }
-        JOptionPane.showMessageDialog(panel, new RoadProfile(vertices, road.graded() || bridge != null, road.tunnel(),
-                bridge != null, road.structures().halfSteps()), "Road elevation profile",
-                JOptionPane.PLAIN_MESSAGE);
+        JDialog dialog = new JDialog(SwingUtilities.getWindowAncestor(panel), "Road elevation profile",
+                Dialog.ModalityType.MODELESS);
+        profileDialog = dialog;
+        dialog.setDefaultCloseOperation(WindowConstants.DISPOSE_ON_CLOSE);
+        JPanel contents = new JPanel(new BorderLayout());
+        contents.add(liveProfile, BorderLayout.CENTER);
+        contents.add(setting("Highlight grades above (%)", profileGradeLimit), BorderLayout.SOUTH);
+        dialog.setContentPane(contents);
+        dialog.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent e) {
+                profileDialog = null;
+                profileTimer.stop();
+                steepSections.reset();
+                getView().repaint();
+            }
+        });
+        refreshProfile();
+        dialog.pack();
+        dialog.setLocationRelativeTo(panel);
+        dialog.setVisible(true);
+    }
+
+    private void scheduleProfileUpdate() {
+        if (profileDialog != null && !profileTimer.isRunning()) {
+            profileTimer.setRepeats(false);
+            profileTimer.start();
+        }
+    }
+
+    private void refreshProfile() {
+        if (profileDialog == null) {
+            return;
+        }
+        List<Road> current = preview != null ? preview : roads();
+        steepSections.reset();
+        int limit = (Integer) profileGradeLimit.getValue();
+        if (selected < 0 || selected >= current.size() || current.get(selected).segmentCount() == 0) {
+            liveProfile.update(List.of(), false, null, false, limit);
+        } else {
+            Road road = current.get(selected);
+            if (road.structures().ramp() != null) {
+                road = RoadRamp.layout(current).roads().get(selected);
+            }
+            List<RoadGrade.Vertex> vertices = new RoadGrade(getDimension(), road).vertices();
+            RoadStructures.Bridge bridge = road.structures().bridge();
+            if (bridge != null) {
+                vertices = vertices.stream().map(v -> new RoadGrade.Vertex(v.x(), v.y(), v.distance(),
+                        v.terrain(), bridge.elevation())).toList();
+            }
+            boolean graded = road.graded() || bridge != null;
+            for (int i = 1; i < vertices.size(); i++) {
+                RoadGrade.Vertex v = vertices.get(i), previous = vertices.get(i - 1);
+                if (v.gradeFrom(previous, graded) > limit) {
+                    steepSections.moveTo(previous.x(), previous.y());
+                    steepSections.lineTo(v.x(), v.y());
+                }
+            }
+            liveProfile.update(vertices, graded, road.tunnel(), bridge != null, limit);
+        }
+        getView().repaint();
     }
 
     private record Snap(int road, int segment, RoadDetail.Projection projection, RoadDetail.Frame frame) {}
@@ -1188,12 +1253,28 @@ final class RoadTool extends AbstractOperation {
                 Road road = roads().get(selected);
                 Node at = position(e);
                 if (ringDragStart != null) {
-                    preview = road.translate(at.x() - ringDragStart.x(), at.y() - ringDragStart.y());
+                    preview = Road.replaceLinked(roads(), selected,
+                            road.translate(at.x() - ringDragStart.x(), at.y() - ringDragStart.y()));
                 } else {
-                    List<Node> points = new ArrayList<>(road.nodes());
-                    points.set(dragging, points.get(dragging).at(at.x(), at.y()));
-                    preview = road.withNodes(points);
+                    Node handle = road.nodes().get(dragging);
+                    preview = Road.slideRoundaboutEntrance(roads(), handle.junction(), at.x() + 0.5, at.y() + 0.5);
+                    if (preview == null) {
+                        List<Node> points = new ArrayList<>(road.nodes());
+                        points.set(dragging, handle.at(at.x(), at.y()));
+                        preview = Road.replaceLinked(roads(), selected, road.withNodes(points));
+                    }
+                    previewPoint = dragging;
+                    if (road.loop() && handle.junction() != null) {
+                        List<Node> updated = preview.get(selected).nodes();
+                        for (int i = 0; i < updated.size(); i++) {
+                            if (handle.junction().equals(updated.get(i).junction())) {
+                                previewPoint = i;
+                                break;
+                            }
+                        }
+                    }
                 }
+                scheduleProfileUpdate();
                 getView().repaint();
             }
         }
@@ -1206,8 +1287,8 @@ final class RoadTool extends AbstractOperation {
                 return;
             }
             if (dragging >= 0 && SwingUtilities.isLeftMouseButton(e)) {
-                if (preview != null) {
-                    commit(Road.replaceLinked(roads(), selected, preview), selected, dragging);
+                if (preview != null && !preview.equals(roads())) {
+                    commit(preview, selected, ringDragStart == null ? previewPoint : dragging);
                 } else {
                     interrupt();
                 }
@@ -1223,8 +1304,7 @@ final class RoadTool extends AbstractOperation {
         Graphics2D g = (Graphics2D) graphics.create();
         try {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            List<Road> drawn = preview != null
-                    ? Road.replaceLinked(roads, selected, preview) : roads;
+            List<Road> drawn = preview != null ? preview : roads;
             RoadRamp.Layout layout = RoadRamp.layout(drawn);
             List<List<Road.Section>> sections = layout.sections();
             List<Area> crossings = layout.crossings();
@@ -1264,6 +1344,11 @@ final class RoadTool extends AbstractOperation {
                     g.fill(detail.markings());
                 }
             }
+            if (isActive() && profileDialog != null) {
+                g.setStroke(new BasicStroke(3 / scale, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+                g.setColor(RoadProfile.STEEP_COLOUR);
+                g.draw(steepSections);
+            }
             if (isActive()) {
                 g.setStroke(new BasicStroke(1.5f / scale));
                 double radius = 5 / scale;
@@ -1272,7 +1357,7 @@ final class RoadTool extends AbstractOperation {
                     for (int j = 0; j < road.nodes().size(); j++) {
                         Node node = road.nodes().get(j);
                         Shape handle = new Ellipse2D.Double(node.x() + 0.5 - radius, node.y() + 0.5 - radius, 2 * radius, 2 * radius);
-                        g.setColor(i == selected && j == point ? new Color(0xffbf47)
+                        g.setColor(i == selected && j == (preview != null && ringDragStart == null ? previewPoint : point) ? new Color(0xffbf47)
                                 : node.junction() != null ? Color.CYAN : node.elevation() != null ? new Color(0xb9a1f0) : Color.WHITE);
                         g.fill(handle);
                         g.setColor(Color.BLACK);
@@ -1416,6 +1501,11 @@ final class RoadTool extends AbstractOperation {
     private final JCheckBox slopes = new JCheckBox("Blend roadside slopes");
     private final JButton elevation = new JButton("Point Y…");
     private final JButton profile = new JButton("Profile…");
+    private final RoadProfile liveProfile = new RoadProfile();
+    private final JSpinner profileGradeLimit = new JSpinner(new SpinnerNumberModel(10, 1, 100, 1));
+    private final Timer profileTimer = new Timer(70, e -> refreshProfile());
+    private final Path2D steepSections = new Path2D.Double();
+    private JDialog profileDialog;
     private int selected = -1, dragging = -1, point = -1;
     private final JButton motorwayButton = new JButton("Motorway…");
     private RoadMotorway.Options draftMotorway;
@@ -1431,6 +1521,7 @@ final class RoadTool extends AbstractOperation {
     private final JButton tunnelButton = new JButton("Tunnel…");
     private final JButton radiusButton = new JButton("Roundabout radius…");
     private Node ringDragStart;
-    private Road preview;
+    private List<Road> preview;
+    private int previewPoint;
     private boolean updating;
 }

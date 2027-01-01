@@ -77,3 +77,15 @@ You can refine a network before clicking **Apply**.
 - Before applying, review the length and grade of each approach and choose which ones to add. The approaches become ordinary editable roads, linked to the bridge or tunnel ends. The changes form one undoable edit.
 - Select an editable road and choose **3D preview…**. Start at its first point, middle or last point. **Road level** returns to the starting position and **Overview** gives an elevated view. Use the controls or arrow keys to move and turn, and Page Up or Page Down to change altitude.
 - The preview builds a local area in memory from the base terrain, water and road blocks. It shows the deck, piers, tunnel interior, ramps and supported half slabs. It uses simplified block shapes and lighting. Custom objects and other layer exporters are outside the preview.
+
+### Live grades and roundabout entrances
+
+Select a route with at least two points and open **Profile…**. Keep the
+window open while moving points on the map. The chart and map highlight
+sections above the chosen grade in red. The warning uses the planned
+roadbed on graded roads and the terrain on roads that follow the surface.
+
+Drag a linked roundabout entrance to move it along the ring. All roads
+sharing the entrance follow it, and the pavement, borders, and lane
+markings update with the new crossing in the editor and export. Use
+Shift-drag to move the entire roundabout with its entrances.
