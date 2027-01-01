@@ -765,6 +765,7 @@ public abstract class AbstractWorldExporter implements WorldExporter {
                 if (exportResults.chunksGenerated && !dimension.getAnchor().invert) {
                     Rectangle roadArea = new Rectangle((regionCoords.x << 9) - 16, (regionCoords.y << 9) - 16, 544, 544);
                     RoadTunnel.export(dimension, platform, minecraftWorld, roadArea);
+                    RoadStructures.export(dimension, platform, minecraftWorld, roadArea);
                     RoadMotorway.exportBarriers(dimension, platform, minecraftWorld, roadArea);
                 }
 

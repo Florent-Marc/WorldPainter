@@ -125,7 +125,7 @@ public final class RoadNetworkPlanner {
     }
 
     private static boolean eligible(Road road, Road.Style style, RoadMotorway.Options motorway) {
-        return road.tunnel() == null && !road.loop() && road.segmentCount() > 0
+        return RoadStructures.isSurface(road) && road.structures().ramp() == null && !road.loop() && road.segmentCount() > 0
                 && java.util.Objects.equals(road.motorway(), motorway)
                 && road.sections().stream().allMatch(section -> section.style().width() >= style.width());
     }

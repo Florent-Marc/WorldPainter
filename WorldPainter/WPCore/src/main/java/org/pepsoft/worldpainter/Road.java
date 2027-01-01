@@ -24,9 +24,10 @@ import static org.pepsoft.worldpainter.Constants.TILE_SIZE;
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE_BITS;
 
 /** Editable centreline in block coordinates. Replacing a road is one undoable edit. */
-public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain, RoadTunnel.Options tunnel, RoadMotorway.Options motorway) implements Serializable, Immutable {
+public record Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings, boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain, RoadTunnel.Options tunnel, RoadMotorway.Options motorway, RoadStructures.Options structures) implements Serializable, Immutable {
     public Road {
         nodes = List.copyOf(nodes);
+        structures = structures == null ? RoadStructures.Options.DEFAULT : structures;
         edgeWidth = edgeWidth == 0 ? 1 : edgeWidth;
         lanes = lanes == 0 ? (markings ? 2 : 1) : lanes;
         markingTerrain = markingTerrain == null ? MARKING_TERRAIN : markingTerrain;
@@ -64,13 +65,30 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, tunnel, null);
     }
 
+    public Road(List<Node> nodes, int width, Terrain surface, boolean curved, Terrain edge, boolean markings,
+                boolean smooth, boolean slopes, int edgeWidth, boolean loop, int lanes, Terrain markingTerrain,
+                RoadTunnel.Options tunnel, RoadMotorway.Options motorway) {
+        this(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, tunnel,
+                motorway, RoadStructures.Options.DEFAULT);
+    }
+
+    public Road withStructures(RoadStructures.Options options) {
+        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes,
+                markingTerrain, tunnel, motorway, options);
+    }
+
+    public Road withGeometry(List<Node> points, boolean curves) {
+        return new Road(points, width, surface, curves, edge, markings, smooth, slopes, edgeWidth, loop, lanes,
+                markingTerrain, tunnel, motorway, structures);
+    }
+
     public Road withMotorway(RoadMotorway.Options options, Style style) {
         return new Road(nodes, style.width, style.surface, curved, style.edge, style.markings, smooth, slopes,
-                style.edgeWidth, loop, style.lanes, style.markingTerrain, tunnel, options);
+                style.edgeWidth, loop, style.lanes, style.markingTerrain, tunnel, options, structures);
     }
 
     public Road withTunnel(RoadTunnel.Options options) {
-        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, options, motorway);
+        return new Road(nodes, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, options, motorway, structures);
     }
 
     public static Road roundabout(int x, int y, int radius, Style style, boolean smooth, boolean slopes) {
@@ -136,7 +154,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     }
 
     public Road withNodes(List<Node> points) {
-        return new Road(points, width, surface, curved, edge, markings, smooth, slopes, edgeWidth, loop, lanes, markingTerrain, tunnel, motorway);
+        return withGeometry(points, curved);
     }
 
     /**
@@ -387,15 +405,17 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
 
     /** Called inside the exporter's temporary changes, after applying combined layers. */
     public static void applyForExport(Dimension dimension, Set<Point> selection) {
-        List<Road> roads = dimension.getAttribute(ROADS).stream().filter(road -> road.tunnel == null).toList();
-        if (roads.isEmpty()) {
+        List<Road> original = dimension.getAttribute(ROADS);
+        if (original.isEmpty()) {
             return;
         }
-        List<List<Section>> sections = roads.stream().map(Road::sections).toList();
-        List<Area> crossings = crossings(sections);
+        RoadRamp.Layout layout = RoadRamp.layout(original);
+        List<Road> roads = layout.roads();
+        List<List<Section>> sections = layout.sections();
+        List<Area> crossings = layout.crossings();
         List<RoadGrade> profiles = new ArrayList<>(roads.size());
         for (Road road : roads) {
-            profiles.add(road.graded() ? new RoadGrade(dimension, road) : null);
+            profiles.add(RoadStructures.isSurface(road) && road.graded() ? new RoadGrade(dimension, road) : null);
         }
         Set<Point> tiles = selection != null ? selection : dimension.getTileCoords();
         Area pavement = new Area();
@@ -410,19 +430,23 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         for (int i = 0; i < roads.size(); i++) {
             if (roads.get(i).slopes && profiles.get(i) != null) {
                 for (Section section : sections.get(i)) {
-                    applySection(dimension, tiles, section, crossings.get(i), profiles.get(i), pavement);
+                    if (section != layout.tapers().get(i)) {
+                        applySection(dimension, tiles, section, crossings.get(i), profiles.get(i), pavement);
+                    }
                 }
             }
         }
         for (int i = 0; i < roads.size(); i++) {
             for (Section section : sections.get(i)) {
-                applySection(dimension, tiles, section, crossings.get(i), profiles.get(i), null);
+                applySection(dimension, tiles, section, crossings.get(i), section == layout.tapers().get(i) ? null : profiles.get(i), null);
             }
         }
         // Draw markings and paved pull-outs on top of the carriageway.
         for (int i = 0; i < roads.size(); i++) {
-            for (RoadDetail.Geometry detail : roads.get(i).detailGeometry()) {
-                applyDetail(dimension, tiles, detail, profiles.get(i));
+            if (RoadStructures.isSurface(roads.get(i))) {
+                for (RoadDetail.Geometry detail : roads.get(i).detailGeometry()) {
+                    applyDetail(dimension, tiles, detail, profiles.get(i));
+                }
             }
         }
     }

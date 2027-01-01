@@ -15,10 +15,12 @@ import java.util.stream.DoubleStream;
 
 /** Terrain and proposed road elevation against distance along the centreline. */
 final class RoadProfile extends JPanel {
-    RoadProfile(List<RoadGrade.Vertex> vertices, boolean graded, RoadTunnel.Options tunnel) {
+    RoadProfile(List<RoadGrade.Vertex> vertices, boolean graded, RoadTunnel.Options tunnel, boolean bridge, boolean halfSteps) {
         this.vertices = vertices;
         this.graded = graded;
         this.tunnel = tunnel;
+        this.bridge = bridge;
+        this.halfSteps = halfSteps;
         setPreferredSize(new Dimension(560, 240));
     }
 
@@ -43,13 +45,17 @@ final class RoadProfile extends JPanel {
             g.drawString("Terrain", left, 20);
             if (graded) {
                 g.setColor(ROAD_COLOUR);
-                g.drawString("Roadbed", left + 75, 20);
+                g.drawString(bridge ? "Deck" : "Roadbed", left + 75, 20);
             }
             if (tunnel != null) {
                 g.setColor(ROOF_COLOUR);
                 g.drawString("Tunnel roof", left + 150, 20);
                 g.setColor(LOW_COVER_COLOUR);
                 g.drawString("Thin or missing cover", left + 245, 20);
+            }
+            if (bridge || halfSteps) {
+                g.setColor(LOW_COVER_COLOUR);
+                g.drawString(bridge ? "Ground reaches deck" : "Steep grade", left + 160, 20);
             }
             g.setColor(getForeground());
             g.drawString(String.format(Locale.ROOT, "%.1f", max), 6, top + 5);
@@ -72,6 +78,19 @@ final class RoadProfile extends JPanel {
                     if (Double.isFinite(roof) && (!Double.isFinite(vertex.terrain()) || vertex.terrain() < roof + 1)) {
                         int x = left + (int) Math.round(vertex.distance() / Math.max(1, distance) * width);
                         int y = top + (int) Math.round((max == min ? 0.5 : (max - roof) / (max - min)) * height);
+                        g.fillOval(x - 2, y - 2, 5, 5);
+                    }
+                }
+            }
+            if (bridge || halfSteps) {
+                g.setColor(LOW_COVER_COLOUR);
+                for (int i = 1; i < vertices.size(); i++) {
+                    RoadGrade.Vertex v = vertices.get(i), previous = vertices.get(i - 1);
+                    boolean warning = bridge ? v.terrain() >= v.road()
+                            : Math.abs(v.road() - previous.road()) > 0.5 * (v.distance() - previous.distance());
+                    if (warning && Double.isFinite(v.road())) {
+                        int x = left + (int) Math.round(v.distance() / Math.max(1, distance) * width);
+                        int y = top + (int) Math.round((max == min ? 0.5 : (max - v.road()) / (max - min)) * height);
                         g.fillOval(x - 2, y - 2, 5, 5);
                     }
                 }
@@ -104,7 +123,7 @@ final class RoadProfile extends JPanel {
     }
 
     private final List<RoadGrade.Vertex> vertices;
-    private final boolean graded;
+    private final boolean graded, bridge, halfSteps;
     private final RoadTunnel.Options tunnel;
     private static final Color ROOF_COLOUR = new Color(0x825bb1);
     private static final Color LOW_COVER_COLOUR = new Color(0xbe3c29);

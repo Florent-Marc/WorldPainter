@@ -91,7 +91,7 @@ public final class RoadMotorway {
         if (nearby.stream().noneMatch(road -> road.motorway() != null && road.motorway().barrier())) {
             return;
         }
-        List<Area> crossings = Road.crossings(nearby.stream().map(Road::sections).toList());
+        List<Area> crossings = RoadRamp.layout(nearby).crossings();
         for (int i = 0; i < nearby.size(); i++) {
             Road road = nearby.get(i);
             if (road.motorway() == null || !road.motorway().barrier()) {

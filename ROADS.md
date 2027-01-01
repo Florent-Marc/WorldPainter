@@ -64,3 +64,9 @@ You can refine a network before clicking **Apply**.
 - In **Via points**, click a link and then add up to eight mandatory points in order, from its lower waypoint number to its higher one. Right-click to clear the selected link's via points.
 - In **Avoid area**, drag a rectangle to keep the road corridor out of it. Right-click inside to remove it. Unreachable links are shown in red and excluded from export.
 - **Reuse existing roads** favours compatible surface roads and can reuse a matching approach or a whole matching link. Compatibility requires the same road type and sufficient width. A matching existing road keeps its style.
+
+## Motorway ramps, half steps and bridges
+
+- To make a ramp, draw an ordinary approach road towards the motorway, select it and choose **Ramp…**. Pick entry or exit and set the taper length. Click the motorway on the same side as the approach, with room for the taper. The tool uses right-hand traffic. It opens the outside marking along the selected carriageway and keeps the central reserve clear. Use **Ramp settings…** to change the connection or detach it.
+- **Half-block steps** uses matching bottom slabs at intermediate elevations on surface roads exported to modern named-block Minecraft formats. Cobblestone, stone, andesite and sandstone are among the supported surfaces. Paint and materials without a matching slab keep their full blocks. Very steep sections can still have whole-block steps.
+- To make a bridge, draw an ordinary road for the span and choose **Bridge…**. Its first and last points mark the ends. Enter the deck block Y and choose optional railings and pier spacing. The profile shows where ground reaches the deck. Export builds above the existing terrain and skips piers that would intersect a surface road. Draw the approach roads separately and connect them at the bridge ends.

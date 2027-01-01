@@ -421,6 +421,76 @@ public class RoadTest {
         assertEquals(roads, RoadNetworkPlanner.assemble(links, existing.defaultStyle(), false, null, roads, true));
     }
 
+    @Test
+    public void rampOpensOnlyTheOutsideMarkingOfItsCarriageway() {
+        addRoutingTerrain(1, (x, y) -> 64, false);
+        var junction = java.util.UUID.randomUUID();
+        Node merge = new Node(56, 40, null, junction, null);
+        Road.Style motorwayStyle = new Road.Style(11, Terrain.ANDESITE, Terrain.GRAVEL, true, 1, 2, Terrain.DIORITE);
+        Road motorway = new Road(List.of(new Node(8, 40), merge, new Node(112, 40)), 11, Terrain.ANDESITE, false)
+                .withMotorway(new RoadMotorway.Options(5, Terrain.GRASS, true), motorwayStyle);
+        Road ramp = new Road(List.of(new Node(28, 72), merge), 5, Terrain.COBBLESTONE, false)
+                .withStructures(new RoadStructures.Options(false, null, new RoadRamp.Options(1, true, 24)));
+        List<Road> roads = List.of(motorway, ramp);
+        var layout = RoadRamp.layout(roads);
+        assertTrue(layout.tapers().get(1).outer().contains(62.5, 54.5));
+        assertFalse(layout.tapers().get(1).outer().contains(62.5, 28.5));
+        assertFalse(layout.crossings().get(0).contains(62.5, 40.5));
+        Road exit = ramp.withStructures(new RoadStructures.Options(false, null, new RoadRamp.Options(1, false, 24)));
+        java.awt.Shape exitTaper = RoadRamp.layout(List.of(motorway, exit)).tapers().get(1).outer();
+        assertTrue(exitTaper.contains(50.5, 54.5));
+        assertFalse(exitTaper.contains(62.5, 54.5));
+        dimension.setAttribute(ROADS, roads, true);
+        Road.applyForExport(dimension, null);
+        assertSame(Terrain.COBBLESTONE, dimension.getTerrainAt(62, 52));
+        assertSame(Terrain.DIORITE, dimension.getTerrainAt(62, 28));
+        assertSame(Terrain.GRASS, dimension.getTerrainAt(62, 40));
+    }
+
+    @Test
+    public void halfStepsUseBottomSlabsOnlyAtIntermediateHeights() {
+        addRoutingTerrain(1, (x, y) -> 64, false);
+        dimension.getTileForEditing(0, 0).setHeight(11, 40, 64.5f);
+        var slabRoad = new Road(List.of(new Node(8, 40), new Node(42, 40)), 5, Terrain.COBBLESTONE, false)
+                .withStructures(new RoadStructures.Options(true, null, null));
+        dimension.setAttribute(ROADS, List.of(slabRoad), true);
+        Road.applyForExport(dimension, null);
+        Chunk chunk = new MC118AnvilChunk(0, 2, -64, 320);
+        chunk.setMaterial(11, 65, 8, Material.COBBLESTONE);
+        chunk.setMaterial(13, 64, 8, Material.COBBLESTONE);
+        RoadStructures.export(dimension, DefaultPlugin.JAVA_ANVIL_1_19, worldForChunks(new Chunk[] {chunk}),
+                new Rectangle(0, 0, 128, 128));
+        assertEquals("minecraft:cobblestone_slab", chunk.getMaterial(11, 65, 8).name);
+        assertEquals("bottom", chunk.getMaterial(11, 65, 8).getProperty(Material.TYPE));
+        assertSame(Material.COBBLESTONE, chunk.getMaterial(13, 64, 8));
+        assertSame(Material.AIR, chunk.getMaterial(13, 65, 8));
+    }
+
+    @Test
+    public void bridgeSpansWaterAndDoesNotPlaceAPierThroughARoadBelow() {
+        addRoutingTerrain(1, (x, y) -> 64, false);
+        Road bridge = new Road(List.of(new Node(8, 40), new Node(64, 40)), 7, Terrain.ANDESITE, false)
+                .withStructures(new RoadStructures.Options(false, new RoadStructures.Bridge(75, 12, true), null));
+        Road under = new Road(List.of(new Node(32, 33), new Node(32, 48)), 3, Terrain.COBBLESTONE, false);
+        dimension.setAttribute(ROADS, List.of(bridge, under), true);
+        Road.applyForExport(dimension, null);
+        assertNotSame(Terrain.ANDESITE, dimension.getTerrainAt(38, 40));
+        assertEquals(64, dimension.getIntHeightAt(38, 40));
+        Chunk[] chunks = {new MC118AnvilChunk(0, 2, -64, 320), new MC118AnvilChunk(1, 2, -64, 320),
+                new MC118AnvilChunk(2, 2, -64, 320), new MC118AnvilChunk(3, 2, -64, 320)};
+        Chunk centre = chunks[2];
+        centre.setMaterial(6, 65, 8, Material.WATER);
+        centre.setMaterial(0, 64, 8, Material.COBBLESTONE);
+        RoadStructures.export(dimension, DefaultPlugin.JAVA_ANVIL_1_19, worldForChunks(chunks),
+                new Rectangle(0, 0, 128, 128));
+        assertSame(Material.ANDESITE, centre.getMaterial(6, 75, 8));
+        assertSame(Material.STONE_BRICKS, centre.getMaterial(6, 76, 11));
+        assertSame(Material.WATER, centre.getMaterial(6, 65, 8));
+        assertSame(Material.COBBLESTONE, centre.getMaterial(0, 64, 8));
+        assertSame(Material.AIR, centre.getMaterial(0, 70, 8));
+        assertSame(Material.STONE_BRICKS, centre.getMaterial(12, 70, 8));
+    }
+
     private void addRoutingTerrain(int tileCount, java.util.function.IntBinaryOperator height, boolean waterBarrier) {
         for (int tileX = 0; tileX < tileCount; tileX++) {
             Tile tile = new Tile(tileX, 0, -64, 320);

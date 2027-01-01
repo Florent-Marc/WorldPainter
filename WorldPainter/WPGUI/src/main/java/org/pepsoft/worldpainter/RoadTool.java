@@ -76,6 +76,19 @@ final class RoadTool extends AbstractOperation {
         tunnelButton.addActionListener(e -> configureTunnel());
         tunnelButton.setToolTipText("Build an underground road between the first and last points");
         panel.add(tunnelButton);
+        bridgeButton.addActionListener(e -> configureBridge());
+        panel.add(bridgeButton);
+        rampButton.addActionListener(e -> configureRamp());
+        panel.add(rampButton);
+        panel.add(halfSteps);
+        halfSteps.setToolTipText("Use bottom slabs at half-block elevations for compatible surfaces");
+        halfSteps.addActionListener(e -> {
+            if (!updating && selected >= 0) {
+                Road road = roads().get(selected);
+                replace(road.withStructures(new RoadStructures.Options(halfSteps.isSelected(),
+                        road.structures().bridge(), road.structures().ramp())));
+            }
+        });
         panel.add(setting("Place", mode));
         panel.add(setting("Size", detailSize));
         detailSize.setToolTipText("Marking width, number of parking spaces, entrance width or roundabout radius");
@@ -260,13 +273,22 @@ final class RoadTool extends AbstractOperation {
         List<Road> roads = roads();
         selected = index >= 0 && index < roads.size() ? index : -1;
         point = selected >= 0 && nodeIndex < roads.get(selected).nodes().size() ? nodeIndex : -1;
-        elevation.setEnabled(point >= 0);
+        elevation.setEnabled(point >= 0 && roads.get(selected).structures().bridge() == null);
         profile.setEnabled(selected >= 0);
         remove.setEnabled(selected >= 0);
         radiusButton.setEnabled(selected >= 0 && roads.get(selected).loop());
         boolean openRoad = selected >= 0 && !roads.get(selected).loop() && roads.get(selected).segmentCount() > 0;
-        tunnelButton.setEnabled(openRoad && roads.get(selected).motorway() == null);
-        motorwayButton.setEnabled(selected < 0 || (!roads.get(selected).loop() && roads.get(selected).tunnel() == null));
+        Road selectedRoad = selected >= 0 ? roads.get(selected) : null;
+        boolean ordinary = selectedRoad != null && !selectedRoad.loop() && selectedRoad.motorway() == null
+                && selectedRoad.tunnel() == null;
+        boolean noStructure = selectedRoad == null || (selectedRoad.structures().bridge() == null && selectedRoad.structures().ramp() == null);
+        tunnelButton.setEnabled(openRoad && selectedRoad.motorway() == null && noStructure);
+        motorwayButton.setEnabled(selectedRoad == null || (!selectedRoad.loop() && selectedRoad.tunnel() == null && noStructure));
+        bridgeButton.setEnabled(openRoad && ordinary && selectedRoad.structures().ramp() == null);
+        rampButton.setEnabled(ordinary && selectedRoad.structures().bridge() == null);
+        halfSteps.setEnabled(selectedRoad == null || RoadStructures.isSurface(selectedRoad));
+        bridgeButton.setText(selectedRoad != null && selectedRoad.structures().bridge() != null ? "Bridge settings…" : "Bridge…");
+        rampButton.setText(selectedRoad != null && selectedRoad.structures().ramp() != null ? "Ramp settings…" : "Ramp…");
         boolean motorway = selected >= 0 ? roads.get(selected).motorway() != null : draftMotorway != null;
         motorwayButton.setText(motorway ? "Motorway settings…" : "Motorway…");
         width.setToolTipText(motorway ? "Width of each carriageway, in blocks" : "Total road width, in blocks");
@@ -291,6 +313,7 @@ final class RoadTool extends AbstractOperation {
                 edgeWidth.setValue(style.edgeWidth());
                 smooth.setSelected(road.smooth());
                 slopes.setSelected(road.slopes());
+                halfSteps.setSelected(road.structures().halfSteps());
             } finally {
                 updating = false;
             }
@@ -308,7 +331,8 @@ final class RoadTool extends AbstractOperation {
                 style.markings(), smooth.isSelected(), slopes.isSelected(), style.edgeWidth(),
                 selected >= 0 && roads().get(selected).loop(), style.lanes(), style.markingTerrain(),
                 selected >= 0 ? roads().get(selected).tunnel() : null,
-                selected >= 0 ? roads().get(selected).motorway() : draftMotorway);
+                selected >= 0 ? roads().get(selected).motorway() : draftMotorway,
+                selected >= 0 ? roads().get(selected).structures() : new RoadStructures.Options(halfSteps.isSelected(), null, null));
     }
 
     private void updateStyle() {
@@ -607,8 +631,135 @@ final class RoadTool extends AbstractOperation {
         }
     }
 
+    private void configureBridge() {
+        if (selected < 0) {
+            return;
+        }
+        Dimension dimension = getDimension();
+        Road road = roads().get(selected);
+        RoadStructures.Bridge old = road.structures().bridge();
+        int min = dimension.getMinHeight() + 1, max = dimension.getMaxHeight() - 2;
+        Node first = road.nodes().get(0), last = road.nodeAt(road.segmentCount());
+        int suggestion = Math.max(dimension.getIntHeightAt(first.x(), first.y()), dimension.getIntHeightAt(last.x(), last.y()));
+        int proposed = old != null ? old.elevation() : suggestion <= min ? min : suggestion + 1;
+        JSpinner elevation = new JSpinner(new SpinnerNumberModel(Math.max(min, Math.min(max, proposed)), min, max, 1));
+        JSpinner spacing = new JSpinner(new SpinnerNumberModel(old != null && old.pierSpacing() > 0 ? old.pierSpacing() : 16, 6, 96, 1));
+        JCheckBox enabled = new JCheckBox("Elevated bridge deck", true);
+        JCheckBox rails = new JCheckBox("Stone railings", old == null || old.rails());
+        JCheckBox piers = new JCheckBox("Support piers", old == null || old.pierSpacing() > 0);
+        JPanel settings = new JPanel();
+        settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+        settings.add(enabled);
+        settings.add(setting("Deck block Y", elevation));
+        settings.add(rails);
+        settings.add(piers);
+        settings.add(setting("Pier spacing", spacing));
+        settings.add(new JLabel("<html>First and last points set the span.<br>Draw approach roads separately.</html>"));
+        if (JOptionPane.showConfirmDialog(panel, settings, "Road bridge", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
+            var options = enabled.isSelected() ? new RoadStructures.Bridge((Integer) elevation.getValue(),
+                    piers.isSelected() ? (Integer) spacing.getValue() : 0, rails.isSelected()) : null;
+            Road edited = road.withStructures(new RoadStructures.Options(road.structures().halfSteps(), options, null));
+            if (options != null) {
+                List<Node> points = new ArrayList<>(edited.nodes());
+                for (int end : new int[] {0, points.size() - 1}) {
+                    Node node = points.get(end);
+                    if (node.junction() != null) {
+                        points.set(end, new Node(node.x(), node.y(), options.elevation(), node.junction(), node.style(), node.details()));
+                    }
+                }
+                edited = edited.withNodes(points);
+            }
+            commit(Road.replaceLinked(roads(), selected, edited), selected, point);
+        }
+    }
+
+    private void configureRamp() {
+        if (selected < 0) {
+            return;
+        }
+        Road road = roads().get(selected);
+        RoadRamp.Options old = road.structures().ramp();
+        JCheckBox enabled = new JCheckBox("Attach to motorway", true);
+        JComboBox<String> kind = new JComboBox<>(new String[] {"Entry ramp", "Exit ramp"});
+        kind.setSelectedIndex(old != null && !old.entry() ? 1 : 0);
+        JSpinner length = new JSpinner(new SpinnerNumberModel(old == null ? 24 : old.taperLength(), 8, 64, 1));
+        JPanel settings = new JPanel();
+        settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+        settings.add(enabled);
+        settings.add(kind);
+        settings.add(setting("Taper length", length));
+        settings.add(new JLabel("<html>Click the outside of the motorway on the ramp's side.<br>Traffic uses the right-hand carriageway.</html>"));
+        if (JOptionPane.showConfirmDialog(panel, settings, "Motorway ramp", JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) {
+            return;
+        }
+        if (!enabled.isSelected()) {
+            if (old != null && road.segmentCount() > 0) {
+                Road approach = road.withNodes(road.nodes().subList(0, road.segmentCount()));
+                replace(approach.withStructures(new RoadStructures.Options(road.structures().halfSteps(), null, null)));
+            }
+        } else {
+            rampEntry = kind.getSelectedIndex() == 0;
+            rampLength = (Integer) length.getValue();
+            mode.setSelectedItem(ATTACH_RAMP);
+        }
+    }
+
+    private void attachRamp(Node clicked) {
+        if (selected < 0) {
+            mode.setSelectedItem(EDIT_ROAD);
+            return;
+        }
+        List<Road> edited = new ArrayList<>(roads());
+        Snap snap = snap(clicked, selected, true, true);
+        if (snap == null) {
+            Toolkit.getDefaultToolkit().beep();
+            return;
+        }
+        Road motorway = edited.get(snap.road());
+        Road original = edited.get(selected);
+        if (original.loop() || original.motorway() != null || !RoadStructures.isSurface(original)
+                || (original.structures().ramp() != null && original.segmentCount() == 0)) {
+            Toolkit.getDefaultToolkit().beep();
+            return;
+        }
+        Road branch = original.structures().ramp() != null
+                ? original.withNodes(original.nodes().subList(0, original.segmentCount())) : original;
+        Node tail = branch.nodes().get(branch.nodes().size() - 1);
+        var frame = snap.frame();
+        double sideAtTail = (tail.y() + 0.5 - frame.y()) * frame.dx() - (tail.x() + 0.5 - frame.x()) * frame.dy();
+        int side = snap.projection().side();
+        if (sideAtTail * side < 0) {
+            Toolkit.getDefaultToolkit().beep();
+            return;
+        }
+        Road split = motorway.insertPoint(snap.segment(), snap.projection().fraction());
+        int x = (int) Math.floor(frame.x()), y = (int) Math.floor(frame.y());
+        int index = snap.segment();
+        if (split != motorway || split.nodes().get(index).x() != x || split.nodes().get(index).y() != y) {
+            index++;
+        }
+        List<Node> target = new ArrayList<>(split.nodes());
+        Node junction = target.get(index);
+        UUID id = junction.junction() != null ? junction.junction() : UUID.randomUUID();
+        target.set(index, new Node(junction.x(), junction.y(), junction.elevation(), id, junction.style(), junction.details()));
+        List<Node> points = new ArrayList<>(branch.nodes());
+        points.add(new Node(junction.x(), junction.y(), junction.elevation(), id, null));
+        edited.set(snap.road(), split.withNodes(target));
+        edited.set(selected, branch.withNodes(points).withStructures(new RoadStructures.Options(original.structures().halfSteps(),
+                null, new RoadRamp.Options(side, rampEntry, rampLength))));
+        if (!RoadRamp.layout(edited).tapers().containsKey(selected)) {
+            JOptionPane.showMessageDialog(panel, "Choose a point with more room before the end of the motorway.");
+            return;
+        }
+        mode.setSelectedItem(EDIT_ROAD);
+        commit(edited, selected, points.size() - 1);
+    }
+
     private void configureTunnel() {
         if (selected < 0 || roads().get(selected).loop() || roads().get(selected).motorway() != null
+                || roads().get(selected).structures().bridge() != null || roads().get(selected).structures().ramp() != null
                 || roads().get(selected).segmentCount() < 1) {
             return;
         }
@@ -640,9 +791,14 @@ final class RoadTool extends AbstractOperation {
         if (selected < 0 || roads().get(selected).nodes().size() < 2) {
             return;
         }
-        Road road = roads().get(selected);
+        Road road = RoadRamp.layout(roads()).roads().get(selected);
         List<RoadGrade.Vertex> vertices = new RoadGrade(getDimension(), road).vertices();
-        JOptionPane.showMessageDialog(panel, new RoadProfile(vertices, road.graded(), road.tunnel()), "Road elevation profile",
+        RoadStructures.Bridge bridge = road.structures().bridge();
+        if (bridge != null) {
+            vertices = vertices.stream().map(vertex -> new RoadGrade.Vertex(vertex.distance(), vertex.terrain(), bridge.elevation())).toList();
+        }
+        JOptionPane.showMessageDialog(panel, new RoadProfile(vertices, road.graded() || bridge != null, road.tunnel(),
+                bridge != null, road.structures().halfSteps()), "Road elevation profile",
                 JOptionPane.PLAIN_MESSAGE);
     }
 
@@ -657,7 +813,7 @@ final class RoadTool extends AbstractOperation {
             return;
         }
         Road other = edited.get(snap.road);
-        if (other.tunnel() != null) {
+        if (!RoadStructures.isSurface(other)) {
             int x = (int) Math.floor(snap.frame.x()), y = (int) Math.floor(snap.frame.y());
             Node first = other.nodes().get(0), last = other.nodeAt(other.segmentCount());
             if ((first.x() != x || first.y() != y) && (last.x() != x || last.y() != y)) {
@@ -673,6 +829,9 @@ final class RoadTool extends AbstractOperation {
             index = (index + 1) % target.size();
         }
         Node node = target.get(index);
+        if (other.structures().bridge() != null) {
+            node = new Node(node.x(), node.y(), other.structures().bridge().elevation(), node.junction(), node.style(), node.details());
+        }
         UUID link = node.junction() != null ? node.junction() : UUID.randomUUID();
         target.set(index, new Node(x, y, node.elevation(), link, node.style(), node.details()));
         edited.set(snap.road, other.withNodes(target));
@@ -694,6 +853,10 @@ final class RoadTool extends AbstractOperation {
     }
 
     private Snap snap(Node clicked, int excluded, boolean nearEdge) {
+        return snap(clicked, excluded, nearEdge, false);
+    }
+
+    private Snap snap(Node clicked, int excluded, boolean nearEdge, boolean motorwayOnly) {
         double radius = Math.max(2, Math.min(20, Math.scalb(9.0, -getView().getZoom())));
         double best = Double.POSITIVE_INFINITY;
         Snap result = null;
@@ -703,6 +866,9 @@ final class RoadTool extends AbstractOperation {
                 continue;
             }
             Road road = roads.get(i);
+            if (motorwayOnly && road.motorway() == null) {
+                continue;
+            }
             for (int j = 0; j < road.segmentCount(); j++) {
                 RoadDetail.Alignment alignment = new RoadDetail.Alignment(road.path(j, j + 1));
                 RoadDetail.Projection projection = alignment.project(clicked.x() + 0.5, clicked.y() + 0.5);
@@ -725,7 +891,7 @@ final class RoadTool extends AbstractOperation {
         int initial = choice == ROUNDABOUT ? 12 : choice == RoadDetail.Kind.PARKING ? 4 : 6;
         int maximum = choice == ROUNDABOUT ? 96 : 16;
         detailSize.setModel(new SpinnerNumberModel(initial, choice == ROUNDABOUT ? 4 : 1, maximum, 1));
-        detailSize.setEnabled(choice != EDIT_ROAD && choice != AUTO_ROUTE && choice != AUTO_NETWORK && choice != RoadDetail.Kind.ARROW);
+        detailSize.setEnabled(choice != EDIT_ROAD && choice != ATTACH_RAMP && choice != AUTO_ROUTE && choice != AUTO_NETWORK && choice != RoadDetail.Kind.ARROW);
     }
 
     private void placeRoundabout(Node centre) {
@@ -746,7 +912,7 @@ final class RoadTool extends AbstractOperation {
         List<Road> edited = new ArrayList<>(roads());
         Road road = edited.get(snap.road);
         if (road.motorway() != null
-                || (road.tunnel() != null && (kind == RoadDetail.Kind.PARKING || kind == RoadDetail.Kind.ENTRANCE))) {
+                || (!RoadStructures.isSurface(road) && (kind == RoadDetail.Kind.PARKING || kind == RoadDetail.Kind.ENTRANCE))) {
             Toolkit.getDefaultToolkit().beep();
             return;
         }
@@ -796,6 +962,14 @@ final class RoadTool extends AbstractOperation {
         @Override public void mousePressed(MouseEvent e) {
             boolean left = SwingUtilities.isLeftMouseButton(e);
             if (getDimension() == null || (!left && !SwingUtilities.isRightMouseButton(e))) {
+                return;
+            }
+            if (mode.getSelectedItem() == ATTACH_RAMP) {
+                if (left) {
+                    attachRamp(position(e));
+                } else {
+                    mode.setSelectedItem(EDIT_ROAD);
+                }
                 return;
             }
             if (mode.getSelectedItem() == AUTO_NETWORK) {
@@ -864,14 +1038,19 @@ final class RoadTool extends AbstractOperation {
                     } else {
                         List<Node> points = new ArrayList<>(roads.get(selected).nodes());
                         if (!roads.get(roadIndex).loop() || points.size() > 3) {
+                            Road removedFrom = roads.get(roadIndex);
                             points.remove(nodeIndex);
-                            replace(points.isEmpty() ? null : roads.get(roadIndex).withNodes(points));
+                            Road edited = points.isEmpty() ? null : removedFrom.withNodes(points);
+                            if (edited != null && edited.structures().ramp() != null && nodeIndex == points.size()) {
+                                edited = edited.withStructures(new RoadStructures.Options(edited.structures().halfSteps(), null, null));
+                            }
+                            replace(edited);
                         }
                     }
                     return;
                 }
             }
-            if (left && (selected < 0 || !roads.get(selected).loop())) {
+            if (left && (selected < 0 || (!roads.get(selected).loop() && roads.get(selected).structures().ramp() == null))) {
                 List<Node> points = selected < 0 ? new ArrayList<>() : new ArrayList<>(roads.get(selected).nodes());
                 Node node = position(e);
                 if (points.isEmpty() || !points.get(points.size() - 1).equals(node)) {
@@ -928,39 +1107,14 @@ final class RoadTool extends AbstractOperation {
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
             List<Road> drawn = preview != null
                     ? Road.replaceLinked(roads, selected, preview) : roads;
-            List<List<Road.Section>> sections = drawn.stream().map(Road::sections).toList();
-            List<List<Road.Section>> surfaceSections = java.util.stream.IntStream.range(0, drawn.size())
-                    .mapToObj(i -> drawn.get(i).tunnel() == null ? sections.get(i) : List.<Road.Section>of()).toList();
-            List<Area> crossings = Road.crossings(surfaceSections);
+            RoadRamp.Layout layout = RoadRamp.layout(drawn);
+            List<List<Road.Section>> sections = layout.sections();
+            List<Area> crossings = layout.crossings();
             for (int i = 0; i < sections.size(); i++) {
                 if (drawn.get(i).tunnel() != null) {
                     paintTunnel(g, drawn.get(i), scale);
-                    continue;
-                }
-                for (Road.Section section : sections.get(i)) {
-                    Area surface = new Area(section.inner());
-                    Area crossing = new Area(section.outer());
-                    crossing.intersect(crossings.get(i));
-                    surface.add(crossing);
-                    if (section.style().edge() != null && section.outer() != section.inner()) {
-                        g.setColor(terrainColour(section.style().edge()));
-                        g.fill(section.outer());
-                    }
-                    g.setColor(terrainColour(section.style().surface()));
-                    g.fill(surface);
-                    if (section.median() != null) {
-                        Area median = new Area(section.median());
-                        median.subtract(crossing);
-                        g.setColor(terrainColour(section.medianTerrain()));
-                        g.fill(median);
-                    }
-                    if (section.centre() != null) {
-                        Area stripes = new Area(section.centre());
-                        stripes.intersect(new Area(section.inner()));
-                        stripes.subtract(crossing);
-                        g.setColor(terrainColour(section.style().markingTerrain()));
-                        g.fill(stripes);
-                    }
+                } else {
+                    paintSections(g, sections.get(i), crossings.get(i));
                 }
             }
             for (int i = 0; i < drawn.size(); i++) {
@@ -974,7 +1128,16 @@ final class RoadTool extends AbstractOperation {
                 if (road.tunnel() != null) {
                     continue;
                 }
-                for (RoadDetail.Geometry detail : road.detailGeometry()) {
+                if (road.structures().bridge() != null) {
+                    paintSections(g, road.sections(), new Area());
+                    g.setColor(new Color(0x9fe0ee));
+                    g.setStroke(new BasicStroke(1.2f / scale));
+                    road.sections().forEach(section -> g.draw(section.outer()));
+                }
+                for (RoadDetail.Geometry detail : layout.roads().get(i).detailGeometry()) {
+                    if (road.structures().bridge() != null && detail.pavement() != null) {
+                        continue;
+                    }
                     if (detail.pavement() != null) {
                         g.setColor(terrainColour(detail.surface()));
                         g.fill(detail.pavement());
@@ -1008,6 +1171,34 @@ final class RoadTool extends AbstractOperation {
             }
         } finally {
             g.dispose();
+        }
+    }
+
+    private void paintSections(Graphics2D g, List<Road.Section> sections, Area overlap) {
+        for (Road.Section section : sections) {
+            Area surface = new Area(section.inner());
+            Area crossing = new Area(section.outer());
+            crossing.intersect(overlap);
+            surface.add(crossing);
+            if (section.style().edge() != null && section.outer() != section.inner()) {
+                g.setColor(terrainColour(section.style().edge()));
+                g.fill(section.outer());
+            }
+            g.setColor(terrainColour(section.style().surface()));
+            g.fill(surface);
+            if (section.median() != null) {
+                Area median = new Area(section.median());
+                median.subtract(crossing);
+                g.setColor(terrainColour(section.medianTerrain()));
+                g.fill(median);
+            }
+            if (section.centre() != null) {
+                Area stripes = new Area(section.centre());
+                stripes.intersect(new Area(section.inner()));
+                stripes.subtract(crossing);
+                g.setColor(terrainColour(section.style().markingTerrain()));
+                g.fill(stripes);
+            }
         }
     }
 
@@ -1066,12 +1257,13 @@ final class RoadTool extends AbstractOperation {
     private static final String NO_EDGE = "None";
 
     private static final String EDIT_ROAD = "Edit road";
+    private static final String ATTACH_RAMP = "Attach ramp";
     private static final String AUTO_NETWORK = "Auto network";
     private static final String AUTO_ROUTE = "Auto route";
     private static final String ROUNDABOUT = "Roundabout";
 
     private final JComboBox<Object> mode = new JComboBox<>(new Object[] {
-            EDIT_ROAD, AUTO_ROUTE, AUTO_NETWORK, RoadDetail.Kind.CROSSWALK, RoadDetail.Kind.STOP, RoadDetail.Kind.ARROW,
+            EDIT_ROAD, AUTO_ROUTE, AUTO_NETWORK, ATTACH_RAMP, RoadDetail.Kind.CROSSWALK, RoadDetail.Kind.STOP, RoadDetail.Kind.ARROW,
             RoadDetail.Kind.PARKING, RoadDetail.Kind.ENTRANCE, ROUNDABOUT
     });
     private final JLabel routeStatus = new JLabel("Click the start point");
@@ -1101,6 +1293,11 @@ final class RoadTool extends AbstractOperation {
     private int selected = -1, dragging = -1, point = -1;
     private final JButton motorwayButton = new JButton("Motorway…");
     private RoadMotorway.Options draftMotorway;
+    private final JButton bridgeButton = new JButton("Bridge…");
+    private final JButton rampButton = new JButton("Ramp…");
+    private final JCheckBox halfSteps = new JCheckBox("Half-block steps");
+    private boolean rampEntry = true;
+    private int rampLength = 24;
     private final JButton tunnelButton = new JButton("Tunnel…");
     private final JButton radiusButton = new JButton("Roundabout radius…");
     private Node ringDragStart;
