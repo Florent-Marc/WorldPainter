@@ -94,8 +94,12 @@ public final class RoadPreview {
         slice.setCoverSteepTerrain(snapshot.isCoverSteepTerrain());
         slice.setBottomless(snapshot.isBottomless());
         Set<Layer> bits = Set.of(Void.INSTANCE, NotPresent.INSTANCE, NotPresentBlock.INSTANCE, ReadOnly.INSTANCE, FloodWithLava.INSTANCE);
-        for (int ty = area.y >> TILE_SIZE_BITS; ty <= (area.y + area.height - 1) >> TILE_SIZE_BITS; ty++) {
-            for (int tx = area.x >> TILE_SIZE_BITS; tx <= (area.x + area.width - 1) >> TILE_SIZE_BITS; tx++) {
+        Rectangle terrainArea = new Rectangle(area);
+        if (roads.stream().anyMatch(RoadDesign::hasWalls)) {
+            terrainArea.grow(8, 8);
+        }
+        for (int ty = terrainArea.y >> TILE_SIZE_BITS; ty <= (terrainArea.y + terrainArea.height - 1) >> TILE_SIZE_BITS; ty++) {
+            for (int tx = terrainArea.x >> TILE_SIZE_BITS; tx <= (terrainArea.x + terrainArea.width - 1) >> TILE_SIZE_BITS; tx++) {
                 check(cancelled);
                 Tile old = snapshot.getTile(tx, ty);
                 if (old == null) {

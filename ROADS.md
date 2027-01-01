@@ -106,3 +106,18 @@ Shift-drag to move the entire roundabout with its entrances.
   road are highlighted in pink. **Suggest smoother route** previews a
   candidate while keeping endpoints, junctions and pinned elevations in
   place. The review shows any bends that still fall below the limit.
+
+### Retaining walls
+
+Open **Roadsides…** on a surface road and choose a **Retaining wall
+thickness** from one to four blocks and a material on either side. Use
+zero to disable a wall. Walls follow the outer edge of the shoulder,
+sidewalk and ditch, and span the height difference between the graded
+roadside and adjacent ground. They work on raised and cut sections, and
+leave room where another road or a paved driveway crosses the wall.
+
+Use **Point Y…** to pin the road elevation if needed. Enable **Blend
+roadside slopes** for a graded transition on the side without a wall.
+The map shows the potential wall footprint, and **3D preview…** shows
+the blocks that the Minecraft export places where the ground changes
+height. These settings are stored with the road or selected segment.

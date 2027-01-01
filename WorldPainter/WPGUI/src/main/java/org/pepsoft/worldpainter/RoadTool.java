@@ -945,6 +945,24 @@ final class RoadTool extends AbstractOperation {
         return new BandControls(width, material, band.rise());
     }
 
+    private record WallControls(JSpinner thickness, JComboBox<Terrain> material) {
+        RoadDesign.Wall value() {
+            int blocks = (Integer) thickness.getValue();
+            return blocks > 0 ? new RoadDesign.Wall(blocks, (Terrain) material.getSelectedItem()) : null;
+        }
+    }
+
+    private WallControls wallControls(JPanel panel, RoadDesign.Wall wall) {
+        JSpinner thickness = new JSpinner(new SpinnerNumberModel(wall != null ? wall.width() : 0, 0, 4, 1));
+        JComboBox<Terrain> material = new JComboBox<>();
+        configurePicker(material, wall != null ? wall.terrain() : Terrain.COBBLESTONE);
+        material.setEnabled(wall != null);
+        thickness.addChangeListener(e -> material.setEnabled((Integer) thickness.getValue() > 0));
+        panel.add(setting("Retaining wall thickness", thickness));
+        panel.add(setting("Wall material", material));
+        return new WallControls(thickness, material);
+    }
+
     private void configureRoadsides() {
         Road road = roads().get(selected);
         boolean segment = segmentOnly.isSelected() && hasSegment();
@@ -963,20 +981,33 @@ final class RoadTool extends AbstractOperation {
         BandControls rs = bandControls(right, "Shoulder", existing.right().shoulder());
         BandControls rw = bandControls(right, "Sidewalk", existing.right().sidewalk());
         BandControls rd = bandControls(right, "Ditch", existing.right().ditch());
-        JPanel options = new JPanel(new GridLayout(1, 2, 6, 0));
-        options.add(left);
-        options.add(right);
+        WallControls leftWall = wallControls(left, existing.left().wall());
+        WallControls rightWall = wallControls(right, existing.right().wall());
+        JPanel sides = new JPanel(new GridLayout(1, 2, 6, 0));
+        sides.add(left);
+        sides.add(right);
+        JCheckBox blend = new JCheckBox("Blend roadside slopes on sides without walls", road.slopes());
+        JPanel options = new JPanel(new BorderLayout(0, 5));
+        options.add(sides);
+        JPanel footer = new JPanel(new BorderLayout());
+        footer.add(blend, BorderLayout.NORTH);
+        footer.add(new JLabel("<html>Thickness 0 disables the wall. Use 3D preview… to see where it follows the height difference.</html>"),
+                BorderLayout.SOUTH);
+        options.add(footer, BorderLayout.SOUTH);
         if (JOptionPane.showConfirmDialog(panel, options, segment ? "Segment roadsides" : "Roadsides (from start to finish)",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
-            RoadDesign.Roadsides edited = new RoadDesign.Roadsides(new RoadDesign.Side(ls.value(), lw.value(), ld.value()),
-                    new RoadDesign.Side(rs.value(), rw.value(), rd.value()));
+            RoadDesign.Roadsides edited = new RoadDesign.Roadsides(new RoadDesign.Side(ls.value(), lw.value(), ld.value(), leftWall.value()),
+                    new RoadDesign.Side(rs.value(), rw.value(), rd.value(), rightWall.value()));
+            Road configured = road.withSlopes(blend.isSelected());
             if (segment) {
+                List<Node> points = new ArrayList<>(road.nodes());
                 Node node = road.nodeAt(point);
-                replacePoint(new Node(node.x(), node.y(), node.elevation(), node.junction(),
+                points.set(point, new Node(node.x(), node.y(), node.elevation(), node.junction(),
                         road.styleAt(point).withRoadsides(edited), node.details()));
+                replace(configured.withNodes(points));
             } else {
                 var old = road.design();
-                replace(road.withDesign(new RoadDesign.Settings(edited, old.start(), old.finish(), old.radius())));
+                replace(configured.withDesign(new RoadDesign.Settings(edited, old.start(), old.finish(), old.radius())));
             }
         }
     }
@@ -1567,12 +1598,14 @@ final class RoadTool extends AbstractOperation {
 
     private void paintRoadsides(Graphics2D g, List<List<Road.Section>> sections, List<Road> roads) {
         List<RoadDesign.Strip> strips = new ArrayList<>();
+        List<RoadDesign.WallRun> walls = new ArrayList<>();
         for (int i = 0; i < sections.size(); i++) {
-            if (roads.get(i).structures().ramp() == null) {
+            if (RoadDesign.supportsWalls(roads.get(i))) {
                 strips.addAll(RoadDesign.strips(sections.get(i)));
+                walls.addAll(RoadDesign.walls(sections.get(i)));
             }
         }
-        if (strips.isEmpty()) {
+        if (strips.isEmpty() && walls.isEmpty()) {
             return;
         }
         Area occupied = new Area();
@@ -1587,6 +1620,24 @@ final class RoadTool extends AbstractOperation {
             g.setColor(terrainColour(strip.band().terrain()));
             g.fill(shape);
             occupied.add(shape);
+        }
+        if (!walls.isEmpty()) {
+            for (Road road : roads) {
+                if (RoadStructures.isSurface(road)) {
+                    for (RoadDetail.Geometry detail : road.detailGeometry()) {
+                        if (detail.pavement() != null) {
+                            occupied.add(new Area(detail.pavement()));
+                        }
+                    }
+                }
+            }
+            for (RoadDesign.WallRun wall : walls) {
+                Area shape = new Area(wall.shape());
+                shape.subtract(occupied);
+                g.setColor(terrainColour(wall.wall().terrain()));
+                g.fill(shape);
+                occupied.add(shape);
+            }
         }
     }
 

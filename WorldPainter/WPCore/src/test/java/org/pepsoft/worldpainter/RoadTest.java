@@ -2,6 +2,7 @@ package org.pepsoft.worldpainter;
 
 import org.junit.Test;
 import org.pepsoft.worldpainter.layers.ReadOnly;
+import org.pepsoft.worldpainter.plugins.WPPluginManager;
 import org.pepsoft.worldpainter.exporting.MinecraftWorld;
 import org.pepsoft.minecraft.MC118AnvilChunk;
 import org.pepsoft.minecraft.Material;
@@ -25,6 +26,46 @@ public class RoadTest {
             TileFactoryFactory.createFlatTileFactory(42, Terrain.GRASS, -64, 320, 70, 62, false, false))
             .getDimension(NORMAL_DETAIL);
     private final Road line = new Road(List.of(new Node(-5, 10), new Node(10, 10)), 3, Terrain.COBBLESTONE, false);
+
+    @Test
+    public void retainingWallsFollowCutAndFillAndLeaveCrossingsOpen() {
+        addRoutingTerrain(1, (x, z) -> z < 36 ? (x < 32 ? 82 : x < 48 ? 58 : 70) : z > 42 ? 58 : 70, false);
+        Tile tile = dimension.getTileForEditing(0, 0);
+        tile.setBitLayerValue(org.pepsoft.worldpainter.layers.Void.INSTANCE, 8, 35, true);
+        RoadDesign.Side left = new RoadDesign.Side(RoadDesign.Side.EMPTY.shoulder(), RoadDesign.Side.EMPTY.sidewalk(),
+                RoadDesign.Side.EMPTY.ditch(), new RoadDesign.Wall(2, Terrain.DIORITE));
+        Road road = new Road(List.of(new Node(4, 40, 70, null, null), new Node(62, 40, 70, null, null)),
+                8, Terrain.ANDESITE, false, null, false, false, true, 1)
+                .withDesign(new RoadDesign.Settings(new RoadDesign.Roadsides(left, RoadDesign.Side.EMPTY),
+                        RoadDesign.Entrance.NONE, RoadDesign.Entrance.NONE, 0));
+        Road crossing = new Road(List.of(new Node(24, 21), new Node(24, 57)), 5, Terrain.COBBLESTONE, false);
+        List<Road> roads = List.of(road, crossing);
+        dimension.setAttribute(ROADS, roads, true);
+        if (WPPluginManager.getInstance() == null) {
+            WPPluginManager.initialise(null, WPContext.INSTANCE);
+        }
+        var scene = RoadPreview.build(dimension, roads, 0, 0.5,
+                material -> material.isNamed(Material.DIORITE.name) ? 0xabcdef : 0x113355, () -> false);
+        assertEquals(0xabcdef, scene.colours()[scene.index(12, 76, 35)]);
+        assertEquals(0xabcdef, scene.colours()[scene.index(36, 64, 35)]);
+        assertEquals(58, dimension.getIntHeightAt(12, 45));
+
+        Road.applyForExport(dimension, null);
+        assertEquals(82, dimension.getIntHeightAt(12, 33));
+        assertTrue(dimension.getIntHeightAt(12, 45) > 58);
+        assertEquals(58, dimension.getIntHeightAt(12, 49));
+        Chunk[] chunks = new Chunk[4];
+        for (int i = 0; i < chunks.length; i++) {
+            chunks[i] = new MC118AnvilChunk(i, 2, -64, 320);
+        }
+        RoadStructures.export(dimension, DefaultPlugin.JAVA_ANVIL_1_19, worldForChunks(chunks),
+                new Rectangle(0, 0, 128, 128));
+        assertSame(Material.DIORITE, chunks[0].getMaterial(12, 76, 3));
+        assertSame(Material.DIORITE, chunks[2].getMaterial(4, 64, 3));
+        assertSame(Material.AIR, chunks[0].getMaterial(8, 76, 3));
+        assertSame(Material.AIR, chunks[1].getMaterial(8, 76, 3));
+        assertSame(Material.AIR, chunks[3].getMaterial(4, 70, 3));
+    }
 
     @Test
     public void asymmetricRoadsideMaterialsAndHeightsExport() {

@@ -19,13 +19,33 @@ public final class RoadDesign {
         }
     }
 
-    public record Side(Band shoulder, Band sidewalk, Band ditch) implements java.io.Serializable {
+    public record Wall(int width, Terrain terrain) implements java.io.Serializable {
+        public Wall {
+            if (width < 1 || width > 4 || terrain == null) {
+                throw new IllegalArgumentException("Invalid retaining wall");
+            }
+        }
+    }
+
+    public record Side(Band shoulder, Band sidewalk, Band ditch, Wall wall) implements java.io.Serializable {
+        public Side(Band shoulder, Band sidewalk, Band ditch) {
+            this(shoulder, sidewalk, ditch, null);
+        }
+
+        public int width() {
+            return shoulder.width + sidewalk.width + ditch.width;
+        }
+
         public static final Side EMPTY = new Side(new Band(0, Terrain.GRAVEL, 0),
                 new Band(0, Terrain.STONE, 1), new Band(0, Terrain.GRASS, -2));
     }
 
     public record Roadsides(Side left, Side right) implements java.io.Serializable {
         public static final Roadsides NONE = new Roadsides(Side.EMPTY, Side.EMPTY);
+
+        public boolean hasWalls() {
+            return left.wall != null || right.wall != null;
+        }
     }
 
     public enum Priority { NONE, STOP, YIELD }
@@ -68,6 +88,76 @@ public final class RoadDesign {
             }
         }
         return strips;
+    }
+
+    public static boolean supportsWalls(Road road) {
+        return RoadStructures.isSurface(road) && road.structures().ramp() == null;
+    }
+
+    static boolean hasWalls(Road road) {
+        return supportsWalls(road) && (road.design().roadsides().hasWalls() || road.nodes().stream()
+                .anyMatch(node -> node.style() != null && node.style().roadsides() != null
+                        && node.style().roadsides().hasWalls()));
+    }
+
+    public static List<WallRun> walls(List<Road.Section> sections) {
+        List<WallRun> runs = new ArrayList<>();
+        for (int i = 0; i < sections.size(); i++) {
+            Road.Section section = sections.get(i);
+            Roadsides current = roadsides(section);
+            if (!current.hasWalls()) {
+                continue;
+            }
+            Roadsides previous = i > 0 ? roadsides(sections.get(i - 1)) : current;
+            Roadsides next = i + 1 < sections.size() ? roadsides(sections.get(i + 1)) : current;
+            addWall(runs, section, current.left, previous.left, next.left, -1);
+            addWall(runs, section, current.right, previous.right, next.right, 1);
+        }
+        return runs;
+    }
+
+    private static void addWall(List<WallRun> runs, Road.Section section, Side side, Side before, Side after, int sign) {
+        if (side.wall == null) {
+            return;
+        }
+        double centre = section.totalWidth() / 2.0;
+        double[] near = {
+                sign * (centre + (side.width() + before.width()) / 2.0),
+                sign * (centre + side.width()),
+                sign * (centre + (side.width() + after.width()) / 2.0)
+        };
+        double[] far = {
+                near[0] + sign * side.wall.width, near[1] + sign * side.wall.width, near[2] + sign * side.wall.width
+        };
+        runs.add(new WallRun(section.path(), offsetBand(section.path(), near, far), side.wall, sign, near));
+    }
+
+    public static final class WallRun {
+        private WallRun(Path2D path, Shape shape, Wall wall, int side, double[] innerEdge) {
+            this.path = path;
+            this.shape = shape;
+            this.wall = wall;
+            this.side = side;
+            this.innerEdge = innerEdge;
+        }
+
+        public Shape shape() { return shape; }
+
+        public Wall wall() { return wall; }
+
+        RoadDetail.Alignment alignment() { return new RoadDetail.Alignment(path); }
+
+        int side() { return side; }
+
+        double innerOffset(double station, double length) {
+            return Math.abs(taperedOffset(innerEdge, station, length, Math.min(8, length / 2)));
+        }
+
+        private final Path2D path;
+        private final Shape shape;
+        private final Wall wall;
+        private final int side;
+        private final double[] innerEdge;
     }
 
     private static Roadsides roadsides(Road.Section section) {

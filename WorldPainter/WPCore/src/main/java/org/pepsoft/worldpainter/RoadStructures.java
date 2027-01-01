@@ -46,7 +46,8 @@ public final class RoadStructures {
         Dimension editable = dimension.getWorld().getDimension(dimension.getAnchor());
         Dimension source = editable != null ? editable : dimension;
         List<Road> roads = source.getAttribute(Road.ROADS);
-        if (roads.stream().noneMatch(r -> r.structures().halfSteps() || r.structures().bridge() != null)) {
+        boolean walls = roads.stream().anyMatch(RoadDesign::hasWalls);
+        if (!walls && roads.stream().noneMatch(r -> r.structures().halfSteps() || r.structures().bridge() != null)) {
             return;
         }
         RoadRamp.Layout layout = RoadRamp.layout(roads);
@@ -68,11 +69,90 @@ public final class RoadStructures {
                 }
             }
         }
+        if (walls) {
+            writeRetainingWalls(source, platform, world, area, layout, roadsBelow);
+        }
         for (Road road : roads) {
             if (road.structures().bridge() != null && road.segmentCount() > 0) {
                 writeBridge(source, platform, world, area, road, roadsBelow);
             }
         }
+    }
+
+    private static void writeRetainingWalls(Dimension dimension, Platform platform, MinecraftWorld world,
+                                            Rectangle area, RoadRamp.Layout layout, Area roadsBelow) {
+        Area access = new Area(roadsBelow);
+        for (int i = 0; i < layout.roads().size(); i++) {
+            Road road = layout.roads().get(i);
+            Rectangle nearby = road.path().getBounds();
+            nearby.grow(110, 110);
+            if (!isSurface(road) || !nearby.intersects(area)) {
+                continue;
+            }
+            for (RoadDesign.Strip strip : RoadDesign.strips(layout.sections().get(i))) {
+                if (strip.shape().intersects(area)) {
+                    access.add(new Area(strip.shape()));
+                }
+            }
+            for (RoadDetail.Geometry detail : road.detailGeometry()) {
+                if (detail.pavement() != null && detail.pavement().intersects(area)) {
+                    access.add(new Area(detail.pavement()));
+                }
+            }
+        }
+        for (int i = 0; i < layout.roads().size(); i++) {
+            if (!RoadDesign.hasWalls(layout.roads().get(i))) {
+                continue;
+            }
+            for (RoadDesign.WallRun run : RoadDesign.walls(layout.sections().get(i))) {
+                if (run.shape().intersects(area)) {
+                    Area footprint = new Area(run.shape());
+                    footprint.subtract(access);
+                    writeRetainingWall(dimension, platform, world, area, footprint, run);
+                    access.add(footprint);
+                }
+            }
+        }
+    }
+
+    private static void writeRetainingWall(Dimension dimension, Platform platform, MinecraftWorld world,
+                                           Rectangle area, Shape footprint, RoadDesign.WallRun run) {
+        RoadDetail.Alignment axis = run.alignment();
+        if (axis.length() == 0) {
+            return;
+        }
+        Terrain material = Road.configured(run.wall().terrain(), Terrain.COBBLESTONE);
+        visit(dimension, world, area, footprint, (tile, chunk, x, z) -> {
+            double fraction = axis.project(x + 0.5, z + 0.5).fraction();
+            var frame = axis.frame(fraction);
+            double edge = run.innerOffset(axis.length() * fraction, axis.length());
+            int inside = bankHeight(dimension, frame, run.side() * (edge - 0.85));
+            int outside = bankHeight(dimension, frame, run.side() * (edge + run.wall().width() + 0.85));
+            if (inside == Integer.MIN_VALUE || outside == Integer.MIN_VALUE || inside == outside) {
+                return;
+            }
+            int low = Math.max(chunk.getMinHeight(), Math.min(inside, outside) - 1);
+            int high = Math.min(chunk.getMaxHeight() - 1, Math.max(inside, outside));
+            int ground = tile.getIntHeight(x & TILE_SIZE_MASK, z & TILE_SIZE_MASK);
+            int cx = x & 15, cz = z & 15;
+            for (int y = low; y <= high; y++) {
+                Material existing = chunk.getMaterial(cx, y, cz);
+                if (y <= ground || existing.air || existing.isNamed("minecraft:water")) {
+                    chunk.setMaterial(cx, y, cz, material.getMaterial(platform, dimension.getSeed(), x, z, y, y));
+                }
+            }
+        });
+    }
+
+    private static int bankHeight(Dimension dimension, RoadDetail.Frame frame, double offset) {
+        int x = (int) Math.floor(frame.x() - frame.dy() * offset);
+        int z = (int) Math.floor(frame.y() + frame.dx() * offset);
+        Tile tile = dimension.getTile(x >> TILE_SIZE_BITS, z >> TILE_SIZE_BITS);
+        int tx = x & TILE_SIZE_MASK, tz = z & TILE_SIZE_MASK;
+        return tile == null || tile.getBitLayerValue(Void.INSTANCE, tx, tz)
+                || tile.getBitLayerValue(NotPresent.INSTANCE, tx, tz)
+                || tile.getBitLayerValue(NotPresentBlock.INSTANCE, tx, tz)
+                ? Integer.MIN_VALUE : tile.getIntHeight(tx, tz);
     }
 
     private static void writeHalfSteps(Dimension dimension, Platform platform, MinecraftWorld world, Rectangle area,

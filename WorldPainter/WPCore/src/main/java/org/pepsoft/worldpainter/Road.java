@@ -90,6 +90,11 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                 markingTerrain, tunnel, motorway, options, design);
     }
 
+    public Road withSlopes(boolean enabled) {
+        return new Road(nodes, width, surface, curved, edge, markings, smooth, enabled, edgeWidth, loop, lanes,
+                markingTerrain, tunnel, motorway, structures, design);
+    }
+
     public Road withGeometry(List<Node> points, boolean curves) {
         return new Road(points, width, surface, curves, edge, markings, smooth, slopes, edgeWidth, loop, lanes,
                 markingTerrain, tunnel, motorway, structures, design);
@@ -509,9 +514,15 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
         Set<Point> tiles = selection != null ? selection : dimension.getTileCoords();
         Area pavement = new Area();
         if (roads.stream().anyMatch(Road::slopes)) {
-            for (List<Section> route : sections) {
+            for (int i = 0; i < sections.size(); i++) {
+                List<Section> route = sections.get(i);
                 for (Section section : route) {
                     pavement.add(new Area(section.outer));
+                }
+                if (RoadDesign.hasWalls(roads.get(i))) {
+                    for (RoadDesign.WallRun wall : RoadDesign.walls(route)) {
+                        pavement.add(new Area(wall.shape()));
+                    }
                 }
             }
         }
@@ -520,14 +531,14 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
             if (roads.get(i).slopes && profiles.get(i) != null) {
                 for (Section section : sections.get(i)) {
                     if (section != layout.tapers().get(i)) {
-                        applySection(dimension, tiles, section, crossings.get(i), profiles.get(i), pavement);
+                        applySection(dimension, tiles, section, crossings.get(i), profiles.get(i), pavement, RoadDesign.supportsWalls(roads.get(i)));
                     }
                 }
             }
         }
         for (int i = 0; i < roads.size(); i++) {
             for (Section section : sections.get(i)) {
-                applySection(dimension, tiles, section, crossings.get(i), section == layout.tapers().get(i) ? null : profiles.get(i), null);
+                applySection(dimension, tiles, section, crossings.get(i), section == layout.tapers().get(i) ? null : profiles.get(i), null, false);
             }
         }
         if (roads.stream().anyMatch(road -> !road.design.roadsides().equals(RoadDesign.Roadsides.NONE)
@@ -633,14 +644,18 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
     }
 
     public boolean graded() {
-        return nodes.size() > 1 && (tunnel != null || smooth || nodes.stream().anyMatch(node -> node.elevation != null || node.junction != null));
+        return nodes.size() > 1 && (tunnel != null || smooth || RoadDesign.hasWalls(this) || nodes.stream().anyMatch(node -> node.elevation != null || node.junction != null));
     }
 
     private static void applySection(Dimension dimension, Set<Point> tiles, Section section, Area crossing,
-                                     RoadGrade profile, Area pavement) {
+                                     RoadGrade profile, Area pavement, boolean supportsWalls) {
         boolean slopes = pavement != null;
         float width = section.totalWidth;
-        Shape footprint = slopes ? outline(section.path, width + 2 * SLOPE_WIDTH) : section.outer;
+        RoadDesign.Roadsides roadsides = section.style.roadsides;
+        boolean asymmetric = slopes && supportsWalls && roadsides != null && roadsides.hasWalls();
+        int vergeWidth = asymmetric ? Math.max(roadsides.left().width(), roadsides.right().width()) : 0;
+        RoadDetail.Alignment axis = asymmetric ? new RoadDetail.Alignment(section.path) : null;
+        Shape footprint = slopes ? outline(section.path, width + 2 * (SLOPE_WIDTH + vergeWidth)) : section.outer;
         Rectangle bounds = footprint.getBounds();
         for (Point coords : tiles) {
             int x0 = coords.x << TILE_SIZE_BITS, y0 = coords.y << TILE_SIZE_BITS;
@@ -652,7 +667,7 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                 continue;
             }
             List<RoadGrade.Segment> grade = profile == null ? List.of()
-                    : profile.segmentsNear(x0, y0, TILE_SIZE, width / 2 + (slopes ? SLOPE_WIDTH : 0));
+                    : profile.segmentsNear(x0, y0, TILE_SIZE, width / 2 + (slopes ? SLOPE_WIDTH + vergeWidth : 0));
             tile.inhibitEvents();
             try {
                 for (int y = Math.max(y0, bounds.y); y < Math.min(y0 + TILE_SIZE, bounds.y + bounds.height); y++) {
@@ -679,8 +694,16 @@ public record Road(List<Node> nodes, int width, Terrain surface, boolean curved,
                             float original = tile.getHeight(localX, localY);
                             RoadGrade.Projection projected = RoadGrade.project(grade, px, py);
                             if (projected != null) {
+                                int verge = 0;
+                                if (asymmetric) {
+                                    RoadDesign.Side side = axis.project(px, py).side() < 0 ? roadsides.left() : roadsides.right();
+                                    if (side.wall() != null) {
+                                        continue;
+                                    }
+                                    verge = side.width();
+                                }
                                 double blend = slopes ? Math.max(0, Math.min(1,
-                                        (width / 2 + SLOPE_WIDTH - projected.distance()) / SLOPE_WIDTH)) : 1;
+                                        (width / 2 + verge + SLOPE_WIDTH - projected.distance()) / SLOPE_WIDTH)) : 1;
                                 tile.setHeight(localX, localY, (float) (original + blend * (projected.height() - original)));
                             }
                         }
