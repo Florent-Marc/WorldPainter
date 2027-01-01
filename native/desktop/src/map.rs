@@ -379,7 +379,7 @@ impl Map {
             {
                 if brush.tool != Tool::Pan {
                     let radius = brush.radius as f32 * scale;
-                    let stroke = Stroke::new(1.5, Color32::WHITE);
+                    let stroke = Stroke::new(1.5_f32, Color32::WHITE);
                     match brush.tip.shape {
                         BrushShape::Circle => painter.circle_stroke(cursor, radius, stroke),
                         BrushShape::Square => painter.rect_stroke(
