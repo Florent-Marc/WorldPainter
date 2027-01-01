@@ -4,8 +4,9 @@ mod map;
 
 use eframe::egui::{self, Color32, RichText, WidgetText};
 use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
-use map::Map;
+use map::{BrushSettings, Map, Tool};
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
 const HIGHLIGHT: Color32 = Color32::from_rgb(125, 219, 180);
@@ -110,10 +111,20 @@ struct Settings {
     layers: Layers,
 }
 
+#[derive(Clone, Copy)]
+enum FileAction {
+    Open,
+    Save,
+}
+
 struct Desktop {
     settings: Settings,
     map: Map,
     drawer: Option<egui::Rect>,
+    brush: BrushSettings,
+    file_action: Option<FileAction>,
+    file_path: String,
+    file_error: Option<String>,
 }
 
 impl Desktop {
@@ -130,12 +141,120 @@ impl Desktop {
             settings,
             map: Map::default(),
             drawer: None,
+            brush: BrushSettings::default(),
+            file_action: None,
+            file_path: String::new(),
+            file_error: None,
         }
     }
 
     fn set_palette(&mut self, mode: PaletteMode) {
         self.drawer = None;
         self.settings.layout.set_palette(mode);
+    }
+
+    fn terrain_toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("Open PNG…").clicked() {
+                self.file_action = Some(FileAction::Open);
+                self.file_error = None;
+                self.file_path.clear();
+            }
+            if ui.button("Save PNG…").clicked() {
+                self.file_action = Some(FileAction::Save);
+                self.file_error = None;
+                self.file_path.clear();
+            }
+            ui.separator();
+            for (tool, label) in [
+                (Tool::Pan, "Pan"),
+                (Tool::Raise, "Raise"),
+                (Tool::Lower, "Lower"),
+            ] {
+                if ui
+                    .selectable_label(self.brush.tool == tool, label)
+                    .clicked()
+                {
+                    self.map.finish_stroke();
+                    self.brush.tool = tool;
+                }
+            }
+            if self.brush.tool != Tool::Pan {
+                ui.add(
+                    egui::DragValue::new(&mut self.brush.radius)
+                        .range(1..=128)
+                        .prefix("Radius "),
+                );
+                ui.add(
+                    egui::DragValue::new(&mut self.brush.strength)
+                        .range(0.5..=64.0)
+                        .prefix("Strength "),
+                );
+            }
+            ui.separator();
+            if ui
+                .add_enabled(self.map.can_undo(), egui::Button::new("Undo"))
+                .clicked()
+            {
+                self.map.undo();
+            }
+            if ui
+                .add_enabled(self.map.can_redo(), egui::Button::new("Redo"))
+                .clicked()
+            {
+                self.map.redo();
+            }
+        });
+    }
+
+    fn file_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.file_action else {
+            return;
+        };
+        let (title, label, help) = match action {
+            FileAction::Open => (
+                "Open heightmap",
+                "Replace terrain",
+                "Opening a PNG replaces the current terrain and its edit history.",
+            ),
+            FileAction::Save => (
+                "Save heightmap",
+                "Save new PNG",
+                "Saves a 16-bit grayscale PNG to a new file.",
+            ),
+        };
+        let mut open = true;
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label(help);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.file_path)
+                        .hint_text("PNG file path")
+                        .desired_width(325.0),
+                );
+                if ui
+                    .add_enabled(!self.file_path.trim().is_empty(), egui::Button::new(label))
+                    .clicked()
+                {
+                    let path = Path::new(self.file_path.trim());
+                    let result = match action {
+                        FileAction::Open => self.map.open_png(path),
+                        FileAction::Save => self.map.save_png(path),
+                    };
+                    match result {
+                        Ok(()) => self.file_action = None,
+                        Err(error) => self.file_error = Some(error),
+                    }
+                }
+                if let Some(error) = &self.file_error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
+            });
+        if !open {
+            self.file_action = None;
+        }
     }
 
     fn floating_palette(&mut self, ctx: &egui::Context) {
@@ -211,7 +330,7 @@ impl eframe::App for Desktop {
             ui.horizontal(|ui| {
                 ui.heading(RichText::new("WorldPainter").color(HIGHLIGHT));
                 ui.separator();
-                ui.label("Demo terrain");
+                ui.label("Terrain");
                 ui.separator();
                 ui.label("Layers");
                 for (mode, label) in [
@@ -237,6 +356,7 @@ impl eframe::App for Desktop {
                     }
                 });
             });
+            self.terrain_toolbar(ui);
         });
         if self.settings.layout.palette == PaletteMode::AutoHide {
             self.auto_hide_rail(ctx);
@@ -252,12 +372,14 @@ impl eframe::App for Desktop {
                     &mut Tabs {
                         map: &mut self.map,
                         layers: &mut self.settings.layers,
+                        brush: self.brush,
                     },
                 );
         });
         if self.settings.layout.palette == PaletteMode::Floating {
             self.floating_palette(ctx);
         }
+        self.file_dialog(ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -268,6 +390,7 @@ impl eframe::App for Desktop {
 struct Tabs<'a> {
     map: &'a mut Map,
     layers: &'a mut Layers,
+    brush: BrushSettings,
 }
 
 impl TabViewer for Tabs<'_> {
@@ -284,7 +407,9 @@ impl TabViewer for Tabs<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
         match tab {
-            Tab::Map => self.map.show(ui, self.layers.contours, self.layers.roads),
+            Tab::Map => self
+                .map
+                .show(ui, self.layers.contours, self.layers.roads, self.brush),
             Tab::Layers => show_layers(ui, self.layers),
             Tab::Legend => {
                 ui.heading("Map legend");
@@ -293,7 +418,9 @@ impl TabViewer for Tabs<'_> {
                 ui.colored_label(Color32::from_rgb(203, 202, 180), "Pale · high ground");
                 ui.colored_label(Color32::from_rgb(245, 204, 139), "Amber · road");
                 ui.separator();
-                ui.label("Drag the map to pan. Scroll to zoom around the pointer.");
+                ui.label(
+                    "Use Pan to move the map. Scroll to zoom. Raise and Lower edit the terrain.",
+                );
             }
         }
     }

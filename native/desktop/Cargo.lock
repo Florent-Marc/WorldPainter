@@ -3171,6 +3171,14 @@ dependencies = [
  "egui_dock",
  "serde",
  "wgpu",
+ "worldpainter-terrain-core",
+]
+
+[[package]]
+name = "worldpainter-terrain-core"
+version = "0.1.0"
+dependencies = [
+ "image",
 ]
 
 [[package]]

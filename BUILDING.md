@@ -114,3 +114,22 @@ and layer visibility are saved under the prototype's own application name.
 
 The prototype uses locally generated terrain and has no `.world` import,
 Minecraft export or connection to the Swing application.
+
+### Rust terrain editing
+
+The desktop now uses the separate `native/terrain-core` crate for height
+storage, PNG heightmaps and brush history. This crate has no UI dependency.
+
+- **Open PNG…** accepts grayscale or colour PNGs up to 2048 × 2048.
+  Eight-bit grayscale values map directly to heights 0–255. Sixteen-bit
+  values span Y −64 to 320 and preserve all sample values on round-trip.
+- Choose **Raise** or **Lower**, set radius and strength, and click or
+  drag. Each stroke is one step in **Undo** and **Redo**.
+- **Save PNG…** writes a new 16-bit grayscale PNG. Existing files are
+  preserved. Use an absolute path in the file dialog.
+
+Run the standalone terrain tests from the repository root.
+
+```sh
+cargo test --locked --manifest-path native/terrain-core/Cargo.toml
+```

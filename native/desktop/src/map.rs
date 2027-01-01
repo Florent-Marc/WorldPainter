@@ -1,8 +1,11 @@
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
+use std::collections::HashMap;
+use std::path::Path;
+use worldpainter_terrain_core::{Bounds, Brush, Terrain};
+
 const TILE: usize = 128;
-const GRID: usize = 4;
-const SIZE: f32 = (GRID * TILE) as f32;
+const SIZE: f32 = 512.0;
 const ROAD: &[(f32, f32)] = &[
     (0.0, 382.0),
     (91.0, 373.0),
@@ -17,10 +20,51 @@ const ROAD: &[(f32, f32)] = &[
     (512.0, 211.0),
 ];
 
-#[derive(Default)]
 pub struct Map {
-    tiles: Vec<Tile>,
+    tiles: HashMap<(u32, u32), Tile>,
     camera: Camera,
+    terrain: Terrain,
+    demo: bool,
+    last_dab: Option<Vec2>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Pan,
+    Raise,
+    Lower,
+}
+
+#[derive(Clone, Copy)]
+pub struct BrushSettings {
+    pub tool: Tool,
+    pub radius: u32,
+    pub strength: f32,
+}
+
+impl Default for BrushSettings {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Pan,
+            radius: 16,
+            strength: 8.0,
+        }
+    }
+}
+
+impl Default for Map {
+    fn default() -> Self {
+        Self {
+            tiles: HashMap::new(),
+            camera: Camera::default(),
+            terrain: Terrain::from_fn(SIZE as u32, SIZE as u32, |x, z| {
+                elevation(x as f32, z as f32)
+            })
+            .expect("valid demo dimensions"),
+            demo: true,
+            last_dab: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -61,31 +105,113 @@ struct Tile {
 
 impl Map {
     pub fn reset(&mut self) {
-        self.camera = Camera::default();
+        self.camera = Camera {
+            centre: Vec2::new(self.terrain.width() as f32, self.terrain.depth() as f32) / 2.0,
+            zoom: 1.0,
+        };
+    }
+
+    pub fn open_png(&mut self, path: &Path) -> Result<(), String> {
+        let terrain = Terrain::open_png(path).map_err(|error| error.to_string())?;
+        self.terrain = terrain;
+        self.tiles.clear();
+        self.demo = false;
+        self.last_dab = None;
+        self.reset();
+        Ok(())
+    }
+
+    pub fn save_png(&mut self, path: &Path) -> Result<(), String> {
+        self.finish_stroke();
+        self.terrain
+            .save_png(path)
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.terrain.can_undo()
+    }
+    pub fn can_redo(&self) -> bool {
+        self.terrain.can_redo()
+    }
+    pub fn undo(&mut self) {
+        self.finish_stroke();
+        if let Some(bounds) = self.terrain.undo() {
+            self.invalidate(bounds);
+        }
+    }
+    pub fn redo(&mut self) {
+        self.finish_stroke();
+        if let Some(bounds) = self.terrain.redo() {
+            self.invalidate(bounds);
+        }
+    }
+
+    pub fn finish_stroke(&mut self) {
+        self.terrain.finish_stroke();
+        self.last_dab = None;
+    }
+
+    fn invalidate(&mut self, bounds: Bounds) {
+        // Shading also depends on the neighbouring sample.
+        let min_x = bounds.min_x.saturating_sub(1) / TILE as u32;
+        let min_z = bounds.min_z.saturating_sub(1) / TILE as u32;
+        let max_x = (bounds.max_x + 1) / TILE as u32;
+        let max_z = (bounds.max_z + 1) / TILE as u32;
+        for z in min_z..=max_z {
+            for x in min_x..=max_x {
+                self.tiles.remove(&(x, z));
+            }
+        }
+    }
+
+    fn draw_stroke(&mut self, point: Vec2, settings: BrushSettings, brush: Brush) {
+        if !(0.0..self.terrain.width() as f32).contains(&point.x)
+            || !(0.0..self.terrain.depth() as f32).contains(&point.y)
+        {
+            self.last_dab = None;
+            return;
+        }
+        let start = self.last_dab.unwrap_or(point);
+        let distance = (point - start).length();
+        let spacing = (settings.radius as f32 / 3.0).max(1.0);
+        let steps = if self.last_dab.is_none() {
+            1
+        } else {
+            (distance / spacing).floor() as u32
+        };
+        for step in 1..=steps {
+            let at = if distance > 0.0 {
+                start + (point - start) * (step as f32 * spacing / distance).min(1.0)
+            } else {
+                point
+            };
+            if let Some(bounds) =
+                self.terrain
+                    .dab(at.x, at.y, settings.radius, settings.strength, brush)
+            {
+                self.invalidate(bounds);
+            }
+            self.last_dab = Some(at);
+        }
     }
 
     pub fn zoom(&self) -> f32 {
         self.camera.zoom
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, contours: bool, roads: bool) {
-        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
+    pub fn show(&mut self, ui: &mut egui::Ui, contours: bool, roads: bool, brush: BrushSettings) {
+        let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         if rect.width() < 2.0 || rect.height() < 2.0 {
             return;
         }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, Color32::from_rgb(16, 25, 30));
-        if self.tiles.is_empty() {
-            for y in 0..GRID {
-                for x in 0..GRID {
-                    self.tiles.push(make_tile(ui.ctx(), x, y));
-                }
-            }
-        }
-
-        let fit = (rect.width().min(rect.height()) / SIZE * 0.94).max(0.001);
+        let width = self.terrain.width();
+        let depth = self.terrain.depth();
+        let fit = (rect.width() / width as f32).min(rect.height() / depth as f32) * 0.94;
         let origin = rect.center();
-        if response.dragged() {
+        if brush.tool == Tool::Pan && response.dragged() {
             self.camera.centre -= response.drag_delta() / (fit * self.camera.zoom);
         }
         if let Some(cursor) = response.hover_pos() {
@@ -96,19 +222,47 @@ impl Map {
             }
         }
         let scale = self.camera.zoom * fit;
+        if brush.tool != Tool::Pan {
+            let direction = if brush.tool == Tool::Raise {
+                Brush::Raise
+            } else {
+                Brush::Lower
+            };
+            if response.drag_started_by(egui::PointerButton::Primary) || response.clicked() {
+                self.terrain.begin_stroke();
+                self.last_dab = None;
+            }
+            if response.dragged_by(egui::PointerButton::Primary) || response.clicked() {
+                if let Some(cursor) = response.interact_pointer_pos() {
+                    self.draw_stroke(
+                        self.camera.from_screen(origin, cursor, scale),
+                        brush,
+                        direction,
+                    );
+                }
+            }
+            if response.clicked() || response.drag_stopped() {
+                self.finish_stroke();
+            }
+        }
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        for y in 0..GRID {
-            for x in 0..GRID {
-                let min = self.camera.to_screen(
-                    origin,
-                    Vec2::new((x * TILE) as f32, (y * TILE) as f32),
-                    scale,
-                );
-                let destination = Rect::from_min_size(min, Vec2::splat(TILE as f32 * scale));
+        for z in 0..depth.div_ceil(TILE as u32) {
+            for x in 0..width.div_ceil(TILE as u32) {
+                let px = x * TILE as u32;
+                let pz = z * TILE as u32;
+                let size = [(width - px).min(TILE as u32), (depth - pz).min(TILE as u32)];
+                let min = self
+                    .camera
+                    .to_screen(origin, Vec2::new(px as f32, pz as f32), scale);
+                let destination =
+                    Rect::from_min_size(min, Vec2::new(size[0] as f32, size[1] as f32) * scale);
                 if !destination.intersects(rect) {
                     continue;
                 }
-                let tile = &self.tiles[y * GRID + x];
+                let tile = self
+                    .tiles
+                    .entry((x, z))
+                    .or_insert_with(|| make_tile(ui.ctx(), &self.terrain, px, pz, size));
                 painter.image(tile.terrain.id(), destination, uv, Color32::WHITE);
                 if contours {
                     painter.image(tile.contours.id(), destination, uv, Color32::WHITE);
@@ -116,7 +270,7 @@ impl Map {
             }
         }
 
-        if roads {
+        if roads && self.demo {
             let bounds = Rect::from_min_max(
                 self.camera.to_screen(origin, Vec2::ZERO, scale),
                 self.camera.to_screen(origin, Vec2::splat(SIZE), scale),
@@ -139,16 +293,21 @@ impl Map {
 
         if let Some(cursor) = response.hover_pos() {
             let world = self.camera.from_screen(origin, cursor, scale);
-            if (0.0..SIZE).contains(&world.x) && (0.0..SIZE).contains(&world.y) {
+            if let Some(height) = (world.x >= 0.0 && world.y >= 0.0)
+                .then(|| self.terrain.height(world.x as u32, world.y as u32))
+                .flatten()
+            {
+                if brush.tool != Tool::Pan {
+                    painter.circle_stroke(
+                        cursor,
+                        brush.radius as f32 * scale,
+                        Stroke::new(1.5_f32, Color32::WHITE),
+                    );
+                }
                 painter.text(
                     rect.left_bottom() + Vec2::new(12.0, -12.0),
                     egui::Align2::LEFT_BOTTOM,
-                    format!(
-                        "X {:.0}   Z {:.0}   Y {:.0}",
-                        world.x,
-                        world.y,
-                        elevation(world.x, world.y)
-                    ),
+                    format!("X {:.0}   Z {:.0}   Y {:.0}", world.x, world.y, height),
                     egui::FontId::monospace(13.0),
                     Color32::WHITE,
                 );
@@ -167,16 +326,17 @@ fn elevation(x: f32, y: f32) -> f32 {
         + 2.0 * (x / 5.0).sin() * (y / 7.0).cos()
 }
 
-fn make_tile(ctx: &egui::Context, x: usize, y: usize) -> Tile {
-    let mut terrain = Vec::with_capacity(TILE * TILE);
-    let mut contours = Vec::with_capacity(TILE * TILE);
-    for row in 0..TILE {
-        for column in 0..TILE {
-            let px = (x * TILE + column) as f32;
-            let py = (y * TILE + row) as f32;
-            let height = elevation(px, py);
-            let east = elevation(px + 1.0, py);
-            let north = elevation(px, py - 1.0);
+fn make_tile(ctx: &egui::Context, model: &Terrain, x: u32, z: u32, size: [u32; 2]) -> Tile {
+    let area = (size[0] * size[1]) as usize;
+    let mut terrain = Vec::with_capacity(area);
+    let mut contours = Vec::with_capacity(area);
+    for row in 0..size[1] {
+        for column in 0..size[0] {
+            let px = x + column;
+            let pz = z + row;
+            let height = model.height(px, pz).unwrap();
+            let east = model.height(px + 1, pz).unwrap_or(height);
+            let north = model.height(px, pz.saturating_sub(1)).unwrap_or(height);
             let base = match height {
                 h if h < 63.0 => [28.0, 88.0, 113.0],
                 h if h < 66.0 => [151.0, 143.0, 101.0],
@@ -203,8 +363,8 @@ fn make_tile(ctx: &egui::Context, x: usize, y: usize) -> Tile {
     }
     let tex = |label, pixels| {
         ctx.load_texture(
-            format!("{label}-{x}-{y}"),
-            ColorImage::new([TILE, TILE], pixels),
+            format!("{label}-{x}-{z}"),
+            ColorImage::new(size.map(|value| value as usize), pixels),
             egui::TextureOptions::NEAREST,
         )
     };
