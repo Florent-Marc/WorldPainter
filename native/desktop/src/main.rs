@@ -185,6 +185,14 @@ impl NewTerrain {
     }
 }
 
+struct ResizeTerrain {
+    width: u32,
+    depth: u32,
+    x: i32,
+    z: i32,
+    fill: i16,
+}
+
 struct Desktop {
     settings: Settings,
     map: Map,
@@ -192,6 +200,7 @@ struct Desktop {
     brush: BrushSettings,
     file_action: Option<FileAction>,
     new_terrain: Option<NewTerrain>,
+    resize_terrain: Option<ResizeTerrain>,
     file_path: String,
     file_error: Option<String>,
     replace_project: Option<PathBuf>,
@@ -220,6 +229,7 @@ impl Desktop {
             brush: BrushSettings::default(),
             file_action: None,
             new_terrain: None,
+            resize_terrain: None,
             file_path: String::new(),
             file_error: None,
             replace_project: None,
@@ -266,6 +276,7 @@ impl Desktop {
                 Some(FileAction::Open | FileAction::Import)
             )
             || self.new_terrain.is_some()
+            || self.resize_terrain.is_some()
             || self.leave_terrain.is_some()
     }
 
@@ -360,6 +371,17 @@ impl Desktop {
                 .clicked()
             {
                 self.request_leave_terrain(LeaveTerrain::Import, ui.ctx());
+            }
+            if ui.button("Resize…").clicked() {
+                let (width, depth) = self.map.dimensions();
+                self.file_action = None;
+                self.resize_terrain = Some(ResizeTerrain {
+                    width,
+                    depth,
+                    x: 0,
+                    z: 0,
+                    fill: 64,
+                });
             }
             ui.separator();
             for (tool, label) in [
@@ -583,6 +605,79 @@ impl Desktop {
         self.world_status = Some(status);
         self.world_job = None;
         self.importing = false;
+    }
+
+    fn resize_terrain_dialog(&mut self, ctx: &egui::Context) {
+        let Some(options) = &mut self.resize_terrain else {
+            return;
+        };
+        let (old_width, old_depth) = self.map.dimensions();
+        let response = egui::Modal::new(egui::Id::new("resize-terrain")).show(ctx, |ui| {
+            ui.heading("Resize terrain");
+            ui.label("The origin is the old map position that becomes (0, 0).");
+            egui::Grid::new("resize-terrain-options").show(ui, |ui| {
+                for (label, value) in [
+                    ("Width (blocks)", &mut options.width),
+                    ("Depth (blocks)", &mut options.depth),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(value).range(1..=MAX_SIDE));
+                    ui.end_row();
+                }
+                for (label, value, size, old_size) in [
+                    ("Origin X", &mut options.x, options.width, old_width),
+                    ("Origin Z", &mut options.z, options.depth, old_depth),
+                ] {
+                    ui.label(label);
+                    ui.add(
+                        egui::DragValue::new(value).range(1 - size as i32..=old_size as i32 - 1),
+                    );
+                    ui.end_row();
+                }
+                ui.label("New ground Y");
+                ui.add(
+                    egui::DragValue::new(&mut options.fill)
+                        .range(MIN_HEIGHT as i16..=MAX_HEIGHT as i16),
+                );
+                ui.end_row();
+            });
+            let overlap = |origin: i32, size: u32, old_size: u32| {
+                ((origin + size as i32).min(old_size as i32) - origin.max(0)).max(0) as u32
+            };
+            let kept = overlap(options.x, options.width, old_width)
+                * overlap(options.z, options.depth, old_depth);
+            let removed = old_width * old_depth - kept;
+            let added = options.width * options.depth - kept;
+            ui.label(format!("{removed} columns removed, {added} added."));
+            ui.label("Resizing clears the edit history.");
+            ui.horizontal(|ui| {
+                let apply = ui
+                    .add_enabled(
+                        kept > 0 && (removed > 0 || added > 0),
+                        egui::Button::new("Resize terrain"),
+                    )
+                    .clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                apply
+            })
+            .inner
+        });
+        if response.inner {
+            self.map.resize(
+                (options.width, options.depth),
+                (options.x, options.z),
+                f32::from(options.fill),
+            );
+            self.world_status = Some(format!(
+                "Resized terrain ({} × {} blocks).",
+                options.width, options.depth
+            ));
+            self.resize_terrain = None;
+        } else if response.should_close() {
+            self.resize_terrain = None;
+        }
     }
 
     fn new_terrain_dialog(&mut self, ctx: &egui::Context) {
@@ -892,6 +987,7 @@ impl eframe::App for Desktop {
         if !self.importing
             && self.file_action.is_none()
             && self.new_terrain.is_none()
+            && self.resize_terrain.is_none()
             && self.replace_project.is_none()
             && self.leave_terrain.is_none()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
@@ -969,6 +1065,7 @@ impl eframe::App for Desktop {
         self.file_dialog(ctx);
         self.replace_project_dialog(ctx);
         self.new_terrain_dialog(ctx);
+        self.resize_terrain_dialog(ctx);
         self.unsaved_changes_dialog(ctx);
     }
 

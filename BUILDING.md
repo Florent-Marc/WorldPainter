@@ -145,6 +145,10 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   there are unsaved changes. Cancel to continue editing or save to a
   `.wpt` project. PNG exports preserve heights only and leave the
   unsaved changes indicator active.
+- **Resize…** crops or extends the map. The origin fields choose which old
+  coordinates become (0, 0). Overlapping columns keep their full terrain
+  data. New columns start dry at the selected elevation. Resizing clears
+  undo history and keeps the current project path.
 
 Run the standalone terrain tests from the repository root.
 

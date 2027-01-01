@@ -162,6 +162,18 @@ impl Map {
         self.reset();
     }
 
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.terrain.width(), self.terrain.depth())
+    }
+
+    pub fn resize(&mut self, size: (u32, u32), origin: (i32, i32), fill: f32) {
+        if let Some(terrain) = self.terrain.resized(size, origin, fill) {
+            let project_path = self.project_path.take();
+            self.replace_terrain(terrain);
+            self.project_path = project_path;
+        }
+    }
+
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         self.finish_stroke();
         if is_project(path)? {

@@ -212,6 +212,40 @@ impl Terrain {
         }))
     }
 
+    /// Copy the rectangle starting at the given old map coordinates.
+    /// Cells outside the old map start dry at the requested elevation.
+    pub fn resized(
+        &self,
+        (width, depth): (u32, u32),
+        (origin_x, origin_z): (i32, i32),
+        fill_height: f32,
+    ) -> Option<Self> {
+        if !(1..=MAX_SIDE).contains(&width)
+            || !(1..=MAX_SIDE).contains(&depth)
+            || !fill_height.is_finite()
+        {
+            return None;
+        }
+        let fill = Cell {
+            height: encode(fill_height.clamp(MIN_HEIGHT, MAX_HEIGHT)),
+            material: Material::Automatic,
+            water: DRY,
+            biome: Biome::Automatic,
+            woodland: 0,
+        };
+        Some(Self::from_cells(width, depth, |x, z| {
+            let old_x = i64::from(origin_x) + i64::from(x);
+            let old_z = i64::from(origin_z) + i64::from(z);
+            if (0..i64::from(self.width)).contains(&old_x)
+                && (0..i64::from(self.depth)).contains(&old_z)
+            {
+                self.cell(old_x as u32, old_z as u32)
+            } else {
+                fill
+            }
+        }))
+    }
+
     fn from_samples(width: u32, depth: u32, heights: Vec<u16>) -> Self {
         Self::from_cells(width, depth, |x, z| Cell {
             height: heights[(z * width + x) as usize],
@@ -700,6 +734,38 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_crops_and_extends_across_tiles_without_changing_copied_cells() {
+        let old = Terrain::from_cells(131, 4, |x, z| Cell {
+            height: encode(50.0 + x as f32 * 0.1 + z as f32),
+            material: Material::Sand,
+            water: 70,
+            biome: Biome::Swamp,
+            woodland: 40,
+        });
+        let resized = old.resized((132, 4), (-2, 1), 81.0).unwrap();
+        assert_eq!((resized.width(), resized.depth()), (132, 4));
+        for z in 0..3 {
+            for x in 2..132 {
+                assert_eq!(resized.cell(x, z), old.cell(x - 2, z + 1));
+            }
+        }
+        for (x, z) in [(0, 0), (1, 2), (131, 3)] {
+            assert_eq!(
+                resized.cell(x, z),
+                Cell {
+                    height: encode(81.0),
+                    material: Material::Automatic,
+                    water: DRY,
+                    biome: Biome::Automatic,
+                    woodland: 0,
+                }
+            );
+        }
+        assert!(old.resized((0, 4), (0, 0), 81.0).is_none());
+        assert!(!resized.can_undo());
+    }
 
     #[test]
     fn brush_tips_control_coverage_and_height_and_preserve_undo() {
