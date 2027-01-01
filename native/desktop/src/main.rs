@@ -16,6 +16,15 @@ use worldpainter_terrain_core::{
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
 const HIGHLIGHT: Color32 = Color32::from_rgb(125, 219, 180);
 
+const UNDO_SHORTCUT: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
+const REDO_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::Z,
+);
+const REDO_ALTERNATE: egui::KeyboardShortcut =
+    egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::Y);
+
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
@@ -269,6 +278,27 @@ impl Desktop {
         }
     }
 
+    fn handle_edit_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.replacing_terrain() || self.file_action.is_some() || self.replace_project.is_some()
+        {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            self.save_current();
+            return;
+        }
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        if ctx.input_mut(|input| {
+            input.consume_shortcut(&REDO_SHORTCUT) || input.consume_shortcut(&REDO_ALTERNATE)
+        }) {
+            self.map.redo();
+        } else if ctx.input_mut(|input| input.consume_shortcut(&UNDO_SHORTCUT)) {
+            self.map.undo();
+        }
+    }
+
     fn replacing_terrain(&self) -> bool {
         self.importing
             || matches!(
@@ -413,12 +443,14 @@ impl Desktop {
             ui.separator();
             if ui
                 .add_enabled(self.map.can_undo(), egui::Button::new("Undo"))
+                .on_hover_text(ui.ctx().format_shortcut(&UNDO_SHORTCUT))
                 .clicked()
             {
                 self.map.undo();
             }
             if ui
                 .add_enabled(self.map.can_redo(), egui::Button::new("Redo"))
+                .on_hover_text(ui.ctx().format_shortcut(&REDO_SHORTCUT))
                 .clicked()
             {
                 self.map.redo();
@@ -981,16 +1013,7 @@ impl eframe::App for Desktop {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.request_leave_terrain(LeaveTerrain::Close, ctx);
         }
-        if !self.importing
-            && self.file_action.is_none()
-            && self.new_terrain.is_none()
-            && self.resize_terrain.is_none()
-            && self.replace_project.is_none()
-            && self.leave_terrain.is_none()
-            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
-        {
-            self.save_current();
-        }
+        self.handle_edit_shortcuts(ctx);
         if self.world_status.is_some() || self.map.has_unsaved_changes() {
             egui::TopBottomPanel::bottom("export-status").show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -1139,6 +1162,40 @@ fn show_layers(ui: &mut egui::Ui, layers: &mut Layers) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_shortcuts_restore_and_reapply_the_resize_outside_file_dialogs() {
+        let ctx = egui::Context::default();
+        let mut desktop = Desktop::new(None);
+        desktop
+            .map
+            .replace_terrain(Terrain::from_fn(8, 8, |_, _| 64.0).unwrap());
+        desktop.map.resize((6, 8), (1, 0), 64.0);
+        let press = |desktop: &mut Desktop, shortcut: egui::KeyboardShortcut| {
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key: shortcut.logical_key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: shortcut.modifiers,
+                }],
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| desktop.handle_edit_shortcuts(ctx));
+        };
+        desktop.file_action = Some(FileAction::Save);
+        press(&mut desktop, UNDO_SHORTCUT);
+        assert_eq!(desktop.map.dimensions(), (6, 8));
+        desktop.file_action = None;
+        press(&mut desktop, UNDO_SHORTCUT);
+        assert_eq!(desktop.map.dimensions(), (8, 8));
+        press(&mut desktop, REDO_SHORTCUT);
+        assert_eq!(desktop.map.dimensions(), (6, 8));
+        press(&mut desktop, UNDO_SHORTCUT);
+        press(&mut desktop, REDO_ALTERNATE);
+        assert_eq!(desktop.map.dimensions(), (6, 8));
+    }
 
     #[test]
     fn new_terrain_starts_with_selected_dimensions_height_and_water() {

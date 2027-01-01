@@ -130,7 +130,8 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   Eight-bit grayscale values map directly to heights 0–255. Sixteen-bit
   values span Y −64 to 320 and preserve all sample values on round-trip.
 - Choose **Raise** or **Lower**, set radius and strength, and click or
-  drag. Each stroke is one step in **Undo** and **Redo**.
+  drag. Each stroke is one step in **Undo** (Ctrl+Z or Command+Z) and
+  **Redo** (Ctrl+Shift+Z, Ctrl+Y, or Command+Shift+Z).
 - Choose a **Circle**, **Square**, or **Diamond** footprint for any brush.
   The cursor shows its outline. Relief tools also offer **Linear edge**,
   **Smooth edge**, and **Hard edge** profiles. The hard edge applies full
