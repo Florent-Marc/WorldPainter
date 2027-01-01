@@ -141,6 +141,10 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   existing project. Project updates write to a temporary file in the same
   folder before replacing the original. Saving to PNG creates a new 16-bit
   grayscale image and leaves the active project path unchanged.
+- Closing the editor or replacing the terrain asks for confirmation if
+  there are unsaved changes. Cancel to continue editing or save to a
+  `.wpt` project. PNG exports preserve heights only and leave the
+  unsaved changes indicator active.
 
 Run the standalone terrain tests from the repository root.
 

@@ -130,6 +130,14 @@ enum FileAction {
     Import,
 }
 
+#[derive(Clone, Copy)]
+enum LeaveTerrain {
+    New,
+    Open,
+    Import,
+    Close,
+}
+
 enum WorldResult {
     Exported,
     Imported(Terrain),
@@ -187,6 +195,8 @@ struct Desktop {
     file_path: String,
     file_error: Option<String>,
     replace_project: Option<PathBuf>,
+    leave_terrain: Option<LeaveTerrain>,
+    close_confirmed: bool,
     world_job: Option<Receiver<Result<WorldResult, String>>>,
     world_status: Option<String>,
     import_area: ChunkArea,
@@ -213,6 +223,8 @@ impl Desktop {
             file_path: String::new(),
             file_error: None,
             replace_project: None,
+            leave_terrain: None,
+            close_confirmed: false,
             world_job: None,
             world_status: None,
             import_area: ChunkArea {
@@ -247,16 +259,76 @@ impl Desktop {
         }
     }
 
-    fn terrain_toolbar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("New…").clicked() {
+    fn replacing_terrain(&self) -> bool {
+        self.importing
+            || matches!(
+                self.file_action,
+                Some(FileAction::Open | FileAction::Import)
+            )
+            || self.new_terrain.is_some()
+            || self.leave_terrain.is_some()
+    }
+
+    fn request_leave_terrain(&mut self, action: LeaveTerrain, ctx: &egui::Context) {
+        if self.map.has_unsaved_changes() {
+            self.leave_terrain = Some(action);
+        } else {
+            self.leave_terrain(action, ctx);
+        }
+    }
+
+    fn leave_terrain(&mut self, action: LeaveTerrain, ctx: &egui::Context) {
+        match action {
+            LeaveTerrain::New => {
                 self.file_action = None;
                 self.new_terrain = Some(NewTerrain::default());
             }
-            if ui.button("Open…").clicked() {
-                self.file_action = Some(FileAction::Open);
+            LeaveTerrain::Open | LeaveTerrain::Import => {
+                self.file_action = Some(match action {
+                    LeaveTerrain::Open => FileAction::Open,
+                    _ => FileAction::Import,
+                });
                 self.file_error = None;
                 self.file_path.clear();
+            }
+            LeaveTerrain::Close => {
+                self.close_confirmed = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn unsaved_changes_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.leave_terrain else {
+            return;
+        };
+        let response = egui::Modal::new(egui::Id::new("unsaved-terrain")).show(ctx, |ui| {
+            ui.heading("Unsaved terrain changes");
+            ui.label("Cancel to return to the terrain and save your work.");
+            ui.horizontal(|ui| {
+                let discard = ui.button("Discard changes").clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                discard
+            })
+            .inner
+        });
+        if response.inner {
+            self.leave_terrain = None;
+            self.leave_terrain(action, ctx);
+        } else if response.should_close() {
+            self.leave_terrain = None;
+        }
+    }
+
+    fn terrain_toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("New…").clicked() {
+                self.request_leave_terrain(LeaveTerrain::New, ui.ctx());
+            }
+            if ui.button("Open…").clicked() {
+                self.request_leave_terrain(LeaveTerrain::Open, ui.ctx());
             }
             let save_label = if self.map.project_path().is_some() {
                 "Save"
@@ -287,9 +359,7 @@ impl Desktop {
                 )
                 .clicked()
             {
-                self.file_action = Some(FileAction::Import);
-                self.file_error = None;
-                self.file_path.clear();
+                self.request_leave_terrain(LeaveTerrain::Import, ui.ctx());
             }
             ui.separator();
             for (tool, label) in [
@@ -812,17 +882,32 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_world_job();
+        if !self.close_confirmed
+            && self.map.has_unsaved_changes()
+            && ctx.input(|input| input.viewport().close_requested())
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.request_leave_terrain(LeaveTerrain::Close, ctx);
+        }
         if !self.importing
             && self.file_action.is_none()
             && self.new_terrain.is_none()
             && self.replace_project.is_none()
+            && self.leave_terrain.is_none()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
         {
             self.save_current();
         }
-        if let Some(status) = &self.world_status {
+        if self.world_status.is_some() || self.map.has_unsaved_changes() {
             egui::TopBottomPanel::bottom("export-status").show(ctx, |ui| {
-                ui.label(status);
+                ui.horizontal(|ui| {
+                    if self.map.has_unsaved_changes() {
+                        ui.label("Unsaved changes");
+                    }
+                    if let Some(status) = &self.world_status {
+                        ui.label(status);
+                    }
+                });
             });
         }
         egui::TopBottomPanel::top("workspace-toolbar").show(ctx, |ui| {
@@ -855,13 +940,13 @@ impl eframe::App for Desktop {
                     }
                 });
             });
-            ui.add_enabled_ui(!self.importing, |ui| self.terrain_toolbar(ui));
+            ui.add_enabled_ui(!self.replacing_terrain(), |ui| self.terrain_toolbar(ui));
         });
         if self.settings.layout.palette == PaletteMode::AutoHide {
             self.auto_hide_rail(ctx);
         }
         egui::CentralPanel::default().show(ctx, |ui| {
-            if self.importing {
+            if self.replacing_terrain() {
                 ui.disable();
             }
             let style = Style::from_egui(ui.style());
@@ -884,6 +969,7 @@ impl eframe::App for Desktop {
         self.file_dialog(ctx);
         self.replace_project_dialog(ctx);
         self.new_terrain_dialog(ctx);
+        self.unsaved_changes_dialog(ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

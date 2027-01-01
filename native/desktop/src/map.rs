@@ -26,6 +26,7 @@ pub struct Map {
     camera: Camera,
     terrain: Terrain,
     project_path: Option<PathBuf>,
+    unsaved: bool,
     demo: bool,
     last_dab: Option<Vec2>,
 }
@@ -85,6 +86,7 @@ impl Default for Map {
             })
             .expect("valid demo dimensions"),
             project_path: None,
+            unsaved: false,
             demo: true,
             last_dab: None,
         }
@@ -146,12 +148,14 @@ impl Map {
         };
         self.replace_terrain(terrain);
         self.project_path = project.then(|| path.to_owned());
+        self.unsaved = false;
         Ok(())
     }
 
     pub fn replace_terrain(&mut self, terrain: Terrain) {
         self.terrain = terrain;
         self.project_path = None;
+        self.unsaved = true;
         self.tiles.clear();
         self.demo = false;
         self.last_dab = None;
@@ -165,12 +169,17 @@ impl Map {
                 .save_project(path)
                 .map_err(|error| error.to_string())?;
             self.project_path = Some(path.to_owned());
+            self.unsaved = false;
             Ok(())
         } else {
             self.terrain
                 .save_png(path)
                 .map_err(|error| error.to_string())
         }
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        self.unsaved
     }
 
     pub fn project_path(&self) -> Option<&Path> {
@@ -183,6 +192,7 @@ impl Map {
             .replace_project(path)
             .map_err(|error| error.to_string())?;
         self.project_path = Some(path.to_owned());
+        self.unsaved = false;
         Ok(())
     }
 
@@ -200,12 +210,14 @@ impl Map {
     pub fn undo(&mut self) {
         self.finish_stroke();
         if let Some(bounds) = self.terrain.undo() {
+            self.unsaved = true;
             self.invalidate(bounds);
         }
     }
     pub fn redo(&mut self) {
         self.finish_stroke();
         if let Some(bounds) = self.terrain.redo() {
+            self.unsaved = true;
             self.invalidate(bounds);
         }
     }
@@ -265,6 +277,7 @@ impl Map {
                 brush,
                 settings.tip,
             ) {
+                self.unsaved = true;
                 self.invalidate(bounds);
             }
             self.last_dab = Some(at);
@@ -577,6 +590,34 @@ pub fn biome_colour(biome: Biome) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dirty_state_survives_png_export_and_failed_project_save() {
+        let path =
+            std::env::temp_dir().join(format!("worldpainter-dirty-{}.wpt", std::process::id()));
+        let png = path.with_extension("png");
+        let mut map = Map::default();
+        assert!(!map.has_unsaved_changes());
+        map.replace_terrain(Terrain::from_fn(8, 8, |_, _| 64.0).unwrap());
+        assert!(map.has_unsaved_changes());
+        map.save(&path).unwrap();
+        assert!(!map.has_unsaved_changes());
+
+        map.terrain.begin_stroke();
+        map.draw_stroke(Vec2::splat(4.5), BrushSettings::default(), Brush::Raise);
+        assert!(map.has_unsaved_changes());
+        assert!(map.save(&path).is_err());
+        map.save(&png).unwrap();
+        assert!(map.has_unsaved_changes());
+        map.replace_project(&path).unwrap();
+        assert!(!map.has_unsaved_changes());
+        map.undo();
+        assert!(map.has_unsaved_changes());
+        map.open(&path).unwrap();
+        assert!(!map.has_unsaved_changes());
+        std::fs::remove_file(png).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn native_project_target_follows_open_save_and_terrain_replacement() {
