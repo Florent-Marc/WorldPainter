@@ -357,54 +357,47 @@ public final class RoadDesign {
         Path2D warnings = new Path2D.Double();
         double worst = Double.POSITIVE_INFINITY;
         int failures = 0;
+        double[] curved = road.curved() && road.nodes().size() > 2 ? curveRadii(road) : null;
         for (int i = 0; i < road.segmentCount(); i++) {
-            Path2D segment = road.path(i, i + 1);
-            double radius = segmentRadius(road, i, segment);
+            double radius = curved != null ? curved[i] : straightRadius(road, i);
             worst = Math.min(worst, radius);
             if (radius < minimum) {
-                warnings.append(segment, false);
+                warnings.append(road.path(i, i + 1), false);
                 failures++;
             }
         }
         return new Bends(warnings, worst, failures);
     }
 
-    private static double segmentRadius(Road road, int segment, Path2D path) {
-        if (!road.curved()) {
-            if (segment == 0 && !road.loop()) {
-                return Double.POSITIVE_INFINITY;
-            }
-            var a = road.nodeAt(segment - 1);
-            var b = road.nodeAt(segment);
-            var c = road.nodeAt(segment + 1);
-            double ux = (double) b.x() - a.x(), uy = (double) b.y() - a.y();
-            double vx = (double) c.x() - b.x(), vy = (double) c.y() - b.y();
-            return Math.abs(ux * vy - uy * vx) > 1e-8 || ux * vx + uy * vy < 0 ? 0 : Double.POSITIVE_INFINITY;
+    private static double[] curveRadii(Road road) {
+        PathIterator iterator = road.path().getPathIterator(null);
+        double[] point = new double[6];
+        iterator.currentSegment(point);
+        double x = point[0], y = point[1];
+        iterator.next();
+        double[] cubics = new double[road.segmentCount() * 8];
+        for (int offset = 0; offset < cubics.length; offset += 8) {
+            iterator.currentSegment(point);
+            cubics[offset] = x;
+            cubics[offset + 1] = y;
+            System.arraycopy(point, 0, cubics, offset + 2, 6);
+            x = point[4];
+            y = point[5];
+            iterator.next();
         }
-        double[] p = new double[6];
-        PathIterator it = path.getPathIterator(null);
-        it.currentSegment(p);
-        double x = p[0], y = p[1];
-        it.next();
-        if (it.currentSegment(p) != PathIterator.SEG_CUBICTO) {
+        return RoadBendMath.radii(cubics);
+    }
+
+    private static double straightRadius(Road road, int segment) {
+        if (segment == 0 && !road.loop()) {
             return Double.POSITIVE_INFINITY;
         }
-        double radius = Double.POSITIVE_INFINITY;
-        for (int sample = 0; sample <= 24; sample++) {
-            double t = sample / 24.0, s = 1 - t;
-            double dx = 3 * (s * s * (p[0] - x) + 2 * t * s * (p[2] - p[0]) + t * t * (p[4] - p[2]));
-            double dy = 3 * (s * s * (p[1] - y) + 2 * t * s * (p[3] - p[1]) + t * t * (p[5] - p[3]));
-            double ddx = 6 * (s * (p[2] - 2 * p[0] + x) + t * (p[4] - 2 * p[2] + p[0]));
-            double ddy = 6 * (s * (p[3] - 2 * p[1] + y) + t * (p[5] - 2 * p[3] + p[1]));
-            double speed = Math.hypot(dx, dy), turn = Math.abs(dx * ddy - dy * ddx);
-            if (speed < 1e-8) {
-                return 0;
-            }
-            if (turn > 1e-8) {
-                radius = Math.min(radius, speed * speed * speed / turn);
-            }
-        }
-        return radius;
+        var a = road.nodeAt(segment - 1);
+        var b = road.nodeAt(segment);
+        var c = road.nodeAt(segment + 1);
+        double ux = (double) b.x() - a.x(), uy = (double) b.y() - a.y();
+        double vx = (double) c.x() - b.x(), vy = (double) c.y() - b.y();
+        return Math.abs(ux * vy - uy * vx) > 1e-8 || ux * vx + uy * vy < 0 ? 0 : Double.POSITIVE_INFINITY;
     }
 
     public static Road soften(Road road, int minimum) {

@@ -64,3 +64,32 @@ For Windows x64, both channels also provide a per-user MSI with Java 17
 included. Run the MSI, then open WorldPainter from the Start menu or
 desktop shortcut. The roads preview installs under the name
 **WorldPainter Roads**.
+
+## Experimental Rust road calculations
+
+The Rust migration branch can run the cubic bend-radius calculation in Rust
+through JNI. The road tool, including switchback planning, uses this calculation.
+Saving worlds and packaging the standalone JAR still use the standard Java build.
+Java remains the default backend, including when a requested native library
+cannot be loaded.
+
+On Linux, build the optional library with a JDK 17, Cargo, Rust, and a C compiler.
+Run from the repository root after building the standalone JAR.
+
+```sh
+cargo test --locked --manifest-path native/road-math/Cargo.toml
+native/road-math/build-linux.sh
+java -Dorg.pepsoft.worldpainter.rustRoadMath="$PWD/native/road-math/target/release/libworldpainter_road_math.so" \
+  -jar WorldPainter/WPGUI/target/WorldPainter.jar
+```
+
+The parity test can require the native backend explicitly.
+
+```sh
+native_lib="$PWD/native/road-math/target/release/libworldpainter_road_math.so"
+cd WorldPainter
+mvn -pl WPCore -am -DskipTests=false -Dtest=RoadBendMathTest,RoadTest \
+  -Dsurefire.failIfNoSpecifiedTests=false \
+  -Dorg.pepsoft.worldpainter.rustRoadMath="$native_lib" \
+  -Dorg.pepsoft.worldpainter.requireRustRoadMath=true test
+```
