@@ -98,6 +98,8 @@ struct Layers {
     roads: bool,
     #[serde(default)]
     biomes: bool,
+    #[serde(default)]
+    woodland: bool,
 }
 
 impl Default for Layers {
@@ -106,6 +108,7 @@ impl Default for Layers {
             contours: true,
             roads: true,
             biomes: false,
+            woodland: false,
         }
     }
 }
@@ -197,6 +200,7 @@ impl Desktop {
                 (Tool::Water, "Water"),
                 (Tool::Drain, "Drain"),
                 (Tool::Biome, "Biome"),
+                (Tool::Woodland, "Woodland"),
             ] {
                 if ui
                     .selectable_label(self.brush.tool == tool, label)
@@ -206,6 +210,9 @@ impl Desktop {
                     self.brush.tool = tool;
                     if tool == Tool::Biome {
                         self.settings.layers.biomes = true;
+                    }
+                    if tool == Tool::Woodland {
+                        self.settings.layers.woodland = true;
                     }
                 }
             }
@@ -278,6 +285,15 @@ impl Desktop {
                                 }
                             });
                     }
+                    Tool::Woodland => {
+                        ui.add(
+                            egui::DragValue::new(&mut self.brush.woodland)
+                                .range(0..=100)
+                                .prefix("Density ")
+                                .suffix("%"),
+                        )
+                        .on_hover_text("Use 0% to clear woodland");
+                    }
                     Tool::Pan | Tool::Drain => {}
                 }
             }
@@ -346,7 +362,7 @@ impl Desktop {
             FileAction::Save => (
                 "Save terrain",
                 "Save new file",
-                "Use .wpt for heights, materials, water and biomes. PNG stores heights only.",
+                "Use .wpt for heights, materials, water, biomes and woodland. PNG stores heights only.",
             ),
             FileAction::Export => (
                 "Export Minecraft Java 1.20.4",
@@ -554,6 +570,7 @@ impl TabViewer for Tabs<'_> {
                 self.layers.contours,
                 self.layers.roads,
                 self.layers.biomes,
+                self.layers.woodland,
                 self.brush,
             ),
             Tab::Layers => show_layers(ui, self.layers),
@@ -590,6 +607,7 @@ fn show_layers(ui: &mut egui::Ui, layers: &mut Layers) {
     ui.checkbox(&mut layers.contours, "Elevation contours");
     ui.checkbox(&mut layers.roads, "Road alignment");
     ui.checkbox(&mut layers.biomes, "Painted biomes");
+    ui.checkbox(&mut layers.woodland, "Woodland density");
 }
 
 #[cfg(test)]

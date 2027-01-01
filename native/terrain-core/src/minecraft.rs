@@ -23,6 +23,10 @@ const BLOCK_NAMES: &[&str] = &[
     "sand",
     "gravel",
     "water",
+    "oak_log",
+    "oak_leaves",
+    "spruce_log",
+    "spruce_leaves",
 ];
 const BIOME_NAMES: &[&str] = &[
     "plains",
@@ -171,6 +175,98 @@ impl Column {
     }
 }
 
+const TREE_SPACING: u32 = 6;
+const CROWN_RADIUS: u32 = 2;
+
+#[derive(Clone, Copy, Default)]
+struct TreeColumn {
+    trunk: Option<(i16, i16, u8)>,
+    leaves: Option<(i16, i16, u8)>,
+}
+
+impl TreeColumn {
+    fn block(self, y: i16) -> u8 {
+        for (start, end, material) in [self.trunk, self.leaves].into_iter().flatten() {
+            if (start..=end).contains(&y) {
+                return material;
+            }
+        }
+        0
+    }
+
+    fn top(self, terrain: i16, include_leaves: bool) -> i16 {
+        let trunk = self.trunk.map_or(terrain, |(_, top, _)| top);
+        let leaves = if include_leaves {
+            self.leaves.map_or(terrain, |(_, top, _)| top)
+        } else {
+            terrain
+        };
+        terrain.max(trunk).max(leaves)
+    }
+}
+
+fn tree_columns(terrain: &Terrain, chunk_x: u32, chunk_z: u32) -> [TreeColumn; 256] {
+    let mut result = [TreeColumn::default(); 256];
+    let x0 = chunk_x * 16;
+    let z0 = chunk_z * 16;
+    let x1 = (x0 + 16).min(terrain.width());
+    let z1 = (z0 + 16).min(terrain.depth());
+    for grid_z in
+        z0.saturating_sub(CROWN_RADIUS + 1) / TREE_SPACING..=(z1 + CROWN_RADIUS) / TREE_SPACING
+    {
+        for grid_x in
+            x0.saturating_sub(CROWN_RADIUS + 1) / TREE_SPACING..=(x1 + CROWN_RADIUS) / TREE_SPACING
+        {
+            // Derive candidates from map coordinates, so both sides of a chunk boundary agree.
+            let mut hash =
+                grid_x.wrapping_mul(0x9e3779b9) ^ grid_z.wrapping_mul(0x85ebca6b) ^ 0x7f4a7c15;
+            hash ^= hash >> 16;
+            hash = hash.wrapping_mul(0x7feb352d);
+            hash ^= hash >> 15;
+            let x = grid_x * TREE_SPACING + 2 + (hash & 1);
+            let z = grid_z * TREE_SPACING + 2 + ((hash >> 1) & 1);
+            if (hash >> 2) % 100 >= u32::from(terrain.woodland(x, z).unwrap_or(0)) {
+                continue;
+            }
+            let root = Column::at(terrain, x, z);
+            if root.ground != root.water || !matches!(root.material, 3 | 4) {
+                continue;
+            }
+            let spruce = matches!(terrain.biome(x, z), Some(Biome::Taiga | Biome::SnowyPlains));
+            let (log, leaf, height) = if spruce { (10, 11, 6) } else { (8, 9, 5) };
+            let top = root.ground + height;
+            if top + 1 > TOP {
+                continue;
+            }
+            for pz in z.saturating_sub(CROWN_RADIUS).max(z0)..(z + CROWN_RADIUS + 1).min(z1) {
+                for px in x.saturating_sub(CROWN_RADIUS).max(x0)..(x + CROWN_RADIUS + 1).min(x1) {
+                    let distance = x.abs_diff(px) + z.abs_diff(pz);
+                    let column = &mut result[((pz - z0) * 16 + px - x0) as usize];
+                    let ground = Column::at(terrain, px, pz).water;
+                    if distance == 0 {
+                        column.trunk = Some((root.ground + 1, top, log));
+                    }
+                    if distance <= 3 {
+                        let crown_top = top
+                            + if distance <= 1 {
+                                1
+                            } else if spruce {
+                                -1
+                            } else {
+                                0
+                            };
+                        let crown_bottom = (top - 2).max(ground + 1);
+                        if crown_bottom <= crown_top {
+                            column.leaves = Some((crown_bottom, crown_top, leaf));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
 fn chunk(terrain: &Terrain, x: u32, z: u32) -> Nbt {
     let columns: [Column; 256] = std::array::from_fn(|i| {
         Column::at(terrain, x * 16 + i as u32 % 16, z * 16 + i as u32 / 16)
@@ -186,7 +282,13 @@ fn chunk(terrain: &Terrain, x: u32, z: u32) -> Nbt {
         )
         .biome
     });
-    let maximum = columns.iter().map(|column| column.water).max().unwrap();
+    let trees = tree_columns(terrain, x, z);
+    let maximum = columns
+        .iter()
+        .zip(&trees)
+        .map(|(column, tree)| tree.top(column.water, true))
+        .max()
+        .unwrap();
     let mut tag = Nbt::root();
     tag.int("DataVersion", DATA_VERSION);
     tag.int("xPos", x as i32);
@@ -206,8 +308,16 @@ fn chunk(terrain: &Terrain, x: u32, z: u32) -> Nbt {
         if base > maximum {
             palette(&mut tag, "block_states", &[0], BLOCK_NAMES, true);
         } else {
-            let blocks: [u8; 4096] =
-                std::array::from_fn(|i| columns[i % 256].block(base + (i / 256) as i16));
+            let blocks: [u8; 4096] = std::array::from_fn(|i| {
+                let index = i % 256;
+                let y = base + (i / 256) as i16;
+                let block = columns[index].block(y);
+                if block == 0 {
+                    trees[index].block(y)
+                } else {
+                    block
+                }
+            });
             palette(&mut tag, "block_states", &blocks, BLOCK_NAMES, true);
         }
         palette(&mut tag, "biomes", &biomes, BIOME_NAMES, false);
@@ -215,22 +325,33 @@ fn chunk(terrain: &Terrain, x: u32, z: u32) -> Nbt {
     }
     tag.compound("Heightmaps");
     let surface = pack(
-        columns.iter().map(|c| (c.water - BOTTOM + 1) as u16),
+        columns
+            .iter()
+            .zip(&trees)
+            .map(|(c, tree)| (tree.top(c.water, true) - BOTTOM + 1) as u16),
         9,
         256,
     );
     let floor = pack(
-        columns.iter().map(|c| (c.ground - BOTTOM + 1) as u16),
+        columns
+            .iter()
+            .zip(&trees)
+            .map(|(c, tree)| (tree.top(c.ground, true) - BOTTOM + 1) as u16),
         9,
         256,
     );
-    for name in [
-        "WORLD_SURFACE",
-        "MOTION_BLOCKING",
-        "MOTION_BLOCKING_NO_LEAVES",
-    ] {
+    for name in ["WORLD_SURFACE", "MOTION_BLOCKING"] {
         tag.longs(name, &surface);
     }
+    let no_leaves = pack(
+        columns
+            .iter()
+            .zip(&trees)
+            .map(|(c, tree)| (tree.top(c.water, false) - BOTTOM + 1) as u16),
+        9,
+        256,
+    );
+    tag.longs("MOTION_BLOCKING_NO_LEAVES", &no_leaves);
     tag.longs("OCEAN_FLOOR", &floor);
     tag.end();
     tag.end();
@@ -238,7 +359,7 @@ fn chunk(terrain: &Terrain, x: u32, z: u32) -> Nbt {
 }
 
 fn palette(tag: &mut Nbt, name: &str, values: &[u8], names: &[&str], blocks: bool) {
-    let mut local = [u8::MAX; 8];
+    let mut local = [u8::MAX; 12];
     let mut palette = Vec::new();
     for &value in values {
         if local[value as usize] == u8::MAX {
@@ -252,6 +373,17 @@ fn palette(tag: &mut Nbt, name: &str, values: &[u8], names: &[&str], blocks: boo
         let id = format!("minecraft:{}", names[value as usize]);
         if blocks {
             tag.string("Name", &id);
+            if matches!(value, 8..=11) {
+                tag.compound("Properties");
+                if value % 2 == 0 {
+                    tag.string("axis", "y");
+                } else {
+                    tag.string("persistent", "true");
+                    tag.string("distance", "7");
+                    tag.string("waterlogged", "false");
+                }
+                tag.end();
+            }
             tag.end();
         } else {
             tag.text(&id);
@@ -281,7 +413,8 @@ fn pack(values: impl Iterator<Item = u16>, bits: usize, count: usize) -> Vec<u64
 fn level(terrain: &Terrain, name: &str) -> Nbt {
     let x = terrain.width() / 2;
     let z = terrain.depth() / 2;
-    let y = Column::at(terrain, x, z).water + 1;
+    let tree = tree_columns(terrain, x / 16, z / 16)[((z % 16) * 16 + x % 16) as usize];
+    let y = tree.top(Column::at(terrain, x, z).water, true) + 1;
     let mut tag = Nbt::root();
     tag.compound("Data");
     tag.int("DataVersion", DATA_VERSION);
@@ -417,6 +550,43 @@ mod tests {
     use super::*;
     use flate2::read::{GzDecoder, ZlibDecoder};
     use std::io::Read;
+
+    #[test]
+    fn woodland_canopies_cross_chunks_and_roots_stay_dry() {
+        let mut terrain =
+            Terrain::from_fn_with_water(40, 40, 65, |_, z| if z < 32 { 70.0 } else { 60.0 })
+                .unwrap();
+        terrain.begin_stroke();
+        terrain
+            .dab(20.0, 20.0, 40, 1.0, crate::Brush::Woodland(100))
+            .unwrap();
+        terrain
+            .dab(24.0, 12.0, 18, 1.0, crate::Brush::Biome(Biome::Taiga))
+            .unwrap();
+        terrain.finish_stroke();
+        let west = tree_columns(&terrain, 0, 0);
+        let east = tree_columns(&terrain, 1, 0);
+        assert!(west.iter().any(|column| column.trunk.is_some()));
+        assert!(east
+            .iter()
+            .any(|column| column.trunk.is_some_and(|(_, _, block)| block == 10)));
+        assert!((0..16).any(|z| {
+            let a = west[z * 16 + 15];
+            let b = east[z * 16];
+            a.leaves.is_some() && b.leaves.is_some()
+        }));
+        assert!(tree_columns(&terrain, 0, 2)
+            .iter()
+            .all(|column| column.trunk.is_none()));
+        assert_eq!(
+            chunk(&terrain, 1, 0).0,
+            chunk(&terrain.export_snapshot(), 1, 0).0
+        );
+        assert!(chunk(&terrain, 1, 0)
+            .0
+            .windows(20)
+            .any(|s| s == b"minecraft:spruce_log"));
+    }
 
     #[test]
     fn padded_indices_do_not_cross_word_boundaries() {

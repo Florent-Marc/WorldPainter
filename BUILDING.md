@@ -166,5 +166,11 @@ The export includes surface materials, heights, water, and painted
 biomes. Minecraft stores one biome per 4 × 4 × 4 cell, so the exporter samples
 the centre of each 4 × 4 area and repeats that biome vertically. The world
 opens in Creative and generates void outside the exported map. Roads,
-vegetation, structures, entities and Minecraft's native terrain features
+structures, entities and Minecraft's native terrain features
 are omitted.
+
+**Woodland** paints tree density from 0% (clear) to 100%. The Layers palette
+can hide the density overlay. The `.wpt` stores density, and earlier project
+versions open with no woodland. Minecraft export places deterministic oaks
+or spruce on dry grass and dirt. Taiga and snowy plains use spruce. The
+overlay shows density rather than individual tree positions.

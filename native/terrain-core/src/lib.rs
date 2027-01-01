@@ -12,6 +12,7 @@ pub const TILE_SIZE: u32 = 128;
 const TERRAIN_V1: [u8; 8] = *b"WPTILE01";
 const TERRAIN_V2: [u8; 8] = *b"WPTILE02";
 const TERRAIN_V3: [u8; 8] = *b"WPTILE03";
+const TERRAIN_V4: [u8; 8] = *b"WPTILE04";
 const DRY: i16 = i16::MIN;
 const MAX_SIDE: u32 = 2048;
 const UNDO_CELLS: usize = 2048 * 2048;
@@ -113,6 +114,7 @@ pub enum Brush {
     Water(i16),
     Drain,
     Biome(Biome),
+    Woodland(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +123,7 @@ struct Cell {
     material: Material,
     water: i16,
     biome: Biome,
+    woodland: u8,
 }
 
 struct Tile {
@@ -158,6 +161,7 @@ impl Terrain {
             height: encode(height(x, z)),
             material: Material::Automatic,
             biome: Biome::Automatic,
+            woodland: 0,
             water: DRY,
         }))
     }
@@ -167,6 +171,7 @@ impl Terrain {
             height: heights[(z * width + x) as usize],
             material: Material::Automatic,
             biome: Biome::Automatic,
+            woodland: 0,
             water: DRY,
         })
     }
@@ -247,6 +252,10 @@ impl Terrain {
         (x < self.width && z < self.depth).then(|| self.cell(x, z).biome)
     }
 
+    pub fn woodland(&self, x: u32, z: u32) -> Option<u8> {
+        (x < self.width && z < self.depth).then(|| self.cell(x, z).woodland)
+    }
+
     pub fn water_level(&self, x: u32, z: u32) -> Option<i16> {
         if x >= self.width || z >= self.depth {
             return None;
@@ -275,6 +284,7 @@ impl Terrain {
                 height,
                 material: Material::Automatic,
                 biome: Biome::Automatic,
+                woodland: 0,
                 water: if decode(height) < f32::from(level) {
                     level
                 } else {
@@ -294,6 +304,7 @@ impl Terrain {
             TERRAIN_V1 => 3,
             TERRAIN_V2 => 5,
             TERRAIN_V3 => 6,
+            TERRAIN_V4 => 7,
             _ => 0,
         };
         if stride == 0 || !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&depth) {
@@ -309,6 +320,7 @@ impl Terrain {
                 Material::from_byte(cell[2]).is_none()
                     || !valid_water(read_water(cell))
                     || read_biome(cell).is_none()
+                    || read_woodland(cell) > 100
             })
         {
             return Err(io::Error::new(
@@ -324,13 +336,14 @@ impl Terrain {
                 material: Material::from_byte(cell[2]).unwrap(),
                 water: read_water(cell),
                 biome: read_biome(cell).unwrap(),
+                woodland: read_woodland(cell),
             }
         }))
     }
 
     pub fn save_project(&self, path: &Path) -> io::Result<()> {
-        let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 6) as usize);
-        bytes.extend(TERRAIN_V3);
+        let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 7) as usize);
+        bytes.extend(TERRAIN_V4);
         bytes.extend(self.width.to_le_bytes());
         bytes.extend(self.depth.to_le_bytes());
         for cell in self.cells() {
@@ -338,6 +351,7 @@ impl Terrain {
             bytes.push(cell.material as u8);
             bytes.extend(cell.water.to_le_bytes());
             bytes.push(cell.biome as u8);
+            bytes.push(cell.woodland);
         }
         write_new(path, &bytes)
     }
@@ -443,6 +457,7 @@ impl Terrain {
                     Brush::Water(_) => {}
                     Brush::Drain => after.water = DRY,
                     Brush::Biome(biome) => after.biome = biome,
+                    Brush::Woodland(density) => after.woodland = density.min(100),
                 }
                 if before != after {
                     pending.push((x, z, before, after));
@@ -537,6 +552,10 @@ impl Terrain {
         }
         bounds
     }
+}
+
+fn read_woodland(cell: &[u8]) -> u8 {
+    cell.get(6).copied().unwrap_or(0)
 }
 
 fn read_biome(cell: &[u8]) -> Option<Biome> {
@@ -768,6 +787,36 @@ mod tests {
         data[21] = 255;
         std::fs::write(&path, data).unwrap();
         assert!(Terrain::open_project(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn woodland_persists_and_legacy_projects_default_to_no_woodland() {
+        let path =
+            std::env::temp_dir().join(format!("worldpainter-woodland-{}", std::process::id()));
+        let mut bytes = TERRAIN_V3.to_vec();
+        bytes.extend(1_u32.to_le_bytes());
+        bytes.extend(1_u32.to_le_bytes());
+        bytes.extend(encode(70.0).to_le_bytes());
+        bytes.push(Material::Grass as u8);
+        bytes.extend(DRY.to_le_bytes());
+        bytes.push(Biome::Forest as u8);
+        std::fs::write(&path, bytes).unwrap();
+        let mut terrain = Terrain::open_project(&path).unwrap();
+        assert_eq!(terrain.woodland(0, 0), Some(0));
+        terrain.begin_stroke();
+        terrain.dab(0.5, 0.5, 1, 1.0, Brush::Woodland(70)).unwrap();
+        terrain.finish_stroke();
+        assert_eq!(terrain.woodland(0, 0), Some(70));
+        terrain.undo().unwrap();
+        assert_eq!(terrain.woodland(0, 0), Some(0));
+        terrain.redo().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        terrain.save_project(&path).unwrap();
+        assert!(Terrain::open_project(&path)
+            .unwrap()
+            .cells()
+            .eq(terrain.cells()));
         std::fs::remove_file(path).unwrap();
     }
 
