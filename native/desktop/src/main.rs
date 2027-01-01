@@ -202,6 +202,12 @@ struct ResizeTerrain {
     fill: i16,
 }
 
+struct HeightShift {
+    blocks: i16,
+    move_water: bool,
+    out_of_range: bool,
+}
+
 struct Desktop {
     settings: Settings,
     map: Map,
@@ -210,6 +216,7 @@ struct Desktop {
     file_action: Option<FileAction>,
     new_terrain: Option<NewTerrain>,
     resize_terrain: Option<ResizeTerrain>,
+    height_shift: Option<HeightShift>,
     file_path: String,
     file_error: Option<String>,
     replace_project: Option<PathBuf>,
@@ -239,6 +246,7 @@ impl Desktop {
             file_action: None,
             new_terrain: None,
             resize_terrain: None,
+            height_shift: None,
             file_path: String::new(),
             file_error: None,
             replace_project: None,
@@ -307,6 +315,7 @@ impl Desktop {
             )
             || self.new_terrain.is_some()
             || self.resize_terrain.is_some()
+            || self.height_shift.is_some()
             || self.leave_terrain.is_some()
     }
 
@@ -411,6 +420,14 @@ impl Desktop {
                     x: 0,
                     z: 0,
                     fill: 64,
+                });
+            }
+            if ui.button("Shift height…").clicked() {
+                self.file_action = None;
+                self.height_shift = Some(HeightShift {
+                    blocks: 0,
+                    move_water: true,
+                    out_of_range: false,
                 });
             }
             ui.separator();
@@ -637,6 +654,58 @@ impl Desktop {
         self.world_status = Some(status);
         self.world_job = None;
         self.importing = false;
+    }
+
+    fn height_shift_dialog(&mut self, ctx: &egui::Context) {
+        let Some(options) = &mut self.height_shift else {
+            return;
+        };
+        let response = egui::Modal::new(egui::Id::new("height-shift")).show(ctx, |ui| {
+            ui.heading("Shift terrain height");
+            let span = (MAX_HEIGHT - MIN_HEIGHT) as i16;
+            ui.horizontal(|ui| {
+                ui.label("Vertical offset (blocks)");
+                if ui
+                    .add(egui::DragValue::new(&mut options.blocks).range(-span..=span))
+                    .changed()
+                {
+                    options.out_of_range = false;
+                }
+            });
+            if ui
+                .checkbox(&mut options.move_water, "Move water levels with the ground")
+                .changed()
+            {
+                options.out_of_range = false;
+            }
+            if options.out_of_range {
+                ui.colored_label(
+                    ui.visuals().error_fg_color,
+                    "The shift would exceed Y −64 to 320. Choose a smaller offset.",
+                );
+            }
+            ui.horizontal(|ui| {
+                let apply = ui
+                    .add_enabled(options.blocks != 0, egui::Button::new("Apply shift"))
+                    .clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                apply
+            })
+            .inner
+        });
+        if response.inner {
+            if self.map.shift_height(options.blocks, options.move_water) {
+                self.world_status =
+                    Some(format!("Shifted terrain by {:+} blocks.", options.blocks));
+                self.height_shift = None;
+            } else {
+                options.out_of_range = true;
+            }
+        } else if response.should_close() {
+            self.height_shift = None;
+        }
     }
 
     fn resize_terrain_dialog(&mut self, ctx: &egui::Context) {
@@ -1086,6 +1155,7 @@ impl eframe::App for Desktop {
         self.replace_project_dialog(ctx);
         self.new_terrain_dialog(ctx);
         self.resize_terrain_dialog(ctx);
+        self.height_shift_dialog(ctx);
         self.unsaved_changes_dialog(ctx);
     }
 

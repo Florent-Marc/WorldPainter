@@ -151,6 +151,10 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   data. New columns start dry at the selected elevation. Undo and Redo
   can step through a resize along with brush edits, subject to the
   session's history limit. The current project path is preserved.
+- **Shift height…** raises or lowers the entire terrain by a uniform
+  offset. Move the water levels with it or keep them fixed. The editor
+  rejects a shift that would exceed the height range. Undo restores the
+  previous elevations in one step.
 
 Run the standalone terrain tests from the repository root.
 

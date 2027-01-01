@@ -203,14 +203,14 @@ struct TerrainGrid {
 
 enum HistoryEntry {
     Stroke(Vec<Change>),
-    Resize { grid: TerrainGrid, cost: usize },
+    Grid { grid: TerrainGrid, cost: usize },
 }
 
 impl HistoryEntry {
     fn cost(&self) -> usize {
         match self {
             Self::Stroke(changes) => changes.len(),
-            Self::Resize { cost, .. } => *cost,
+            Self::Grid { cost, .. } => *cost,
         }
     }
 }
@@ -275,17 +275,51 @@ impl Terrain {
         let Some(resized) = self.resized(size, origin, fill_height) else {
             return false;
         };
+        self.record_grid_change(resized);
+        true
+    }
+
+    /// Shift every ground sample, optionally moving stored water levels too.
+    /// Returns false if the shift is zero or would exceed the supported height range.
+    pub fn shift_height(&mut self, blocks: i16, move_water: bool) -> bool {
+        if blocks == 0 {
+            return false;
+        }
+        let offset =
+            (f32::from(blocks) * f32::from(u16::MAX) / (MAX_HEIGHT - MIN_HEIGHT)).round() as i32;
+        let shift_water = |water: i16| i32::from(water) + i32::from(blocks);
+        let water_bounds = MIN_HEIGHT as i32..=MAX_HEIGHT as i32;
+        if self.tiles.iter().flat_map(|tile| &tile.cells).any(|cell| {
+            u16::try_from(i32::from(cell.height) + offset).is_err()
+                || (move_water
+                    && cell.water != DRY
+                    && !water_bounds.contains(&shift_water(cell.water)))
+        }) {
+            return false;
+        }
+        let shifted = Self::from_cells(self.width, self.depth, |x, z| {
+            let mut cell = self.cell(x, z);
+            cell.height = (i32::from(cell.height) + offset) as u16;
+            if move_water && cell.water != DRY {
+                cell.water = shift_water(cell.water) as i16;
+            }
+            cell
+        });
+        self.record_grid_change(shifted);
+        true
+    }
+
+    fn record_grid_change(&mut self, replacement: Self) {
         self.finish_stroke();
         let mut grid = TerrainGrid {
-            width: resized.width,
-            depth: resized.depth,
-            tiles_wide: resized.tiles_wide,
-            tiles: resized.tiles,
+            width: replacement.width,
+            depth: replacement.depth,
+            tiles_wide: replacement.tiles_wide,
+            tiles: replacement.tiles,
         };
         let cost = (self.width * self.depth).max(grid.width * grid.depth) as usize;
         self.swap_grid(&mut grid);
-        self.record(HistoryEntry::Resize { grid, cost });
-        true
+        self.record(HistoryEntry::Grid { grid, cost });
     }
 
     fn swap_grid(&mut self, grid: &mut TerrainGrid) {
@@ -724,7 +758,7 @@ impl Terrain {
     fn apply_history(&mut self, entry: &mut HistoryEntry, forward: bool) -> Option<Bounds> {
         match entry {
             HistoryEntry::Stroke(changes) => self.apply(changes, forward),
-            HistoryEntry::Resize { grid, .. } => {
+            HistoryEntry::Grid { grid, .. } => {
                 self.swap_grid(grid);
                 Some(Bounds {
                     min_x: 0,
@@ -802,6 +836,36 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_height_preserves_relief_layers_and_undo_and_rejects_overflow() {
+        let mut terrain = Terrain::from_cells(129, 2, |x, _| Cell {
+            height: encode(50.0 + x as f32 * 0.125),
+            material: Material::Sand,
+            water: if x == 0 { DRY } else { 70 },
+            biome: Biome::Swamp,
+            woodland: 40,
+        });
+        let original = terrain.cells().collect::<Vec<_>>();
+        assert!(!terrain.shift_height(271, true));
+        assert!(terrain.cells().eq(original.iter().copied()));
+        assert!(!terrain.can_undo());
+        assert!(terrain.shift_height(12, true));
+        for (old, shifted) in original.iter().zip(terrain.cells()) {
+            assert!((decode(shifted.height) - decode(old.height) - 12.0).abs() < 0.004);
+            assert_eq!(shifted.material, old.material);
+            assert_eq!(shifted.biome, old.biome);
+            assert_eq!(shifted.woodland, old.woodland);
+            assert_eq!(shifted.water, if old.water == DRY { DRY } else { 82 });
+        }
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(original.iter().copied()));
+        terrain.redo().unwrap();
+        assert_eq!(terrain.water_level(128, 1), Some(82));
+        assert!(terrain.shift_height(-12, false));
+        assert_eq!(terrain.water_level(128, 1), Some(82));
+        assert_eq!(terrain.cell(128, 1).height, original[257].height);
+    }
 
     #[test]
     fn undo_and_redo_cross_a_resize_and_recover_cropped_columns() {

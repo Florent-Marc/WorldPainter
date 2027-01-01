@@ -176,6 +176,17 @@ impl Map {
         }
     }
 
+    pub fn shift_height(&mut self, blocks: i16, move_water: bool) -> bool {
+        self.finish_stroke();
+        if self.terrain.shift_height(blocks, move_water) {
+            self.unsaved = true;
+            self.tiles.clear();
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         self.finish_stroke();
         if is_project(path)? {
