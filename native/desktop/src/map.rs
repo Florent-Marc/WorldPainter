@@ -3,7 +3,8 @@ use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, Texture
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use worldpainter_terrain_core::{
-    Biome, Bounds, Brush, BrushShape, BrushTip, Material, Terrain, WorldDimension, TILE_SIZE,
+    Biome, Bounds, Brush, BrushShape, BrushTip, Material, MergeFields, MirrorAxis, Terrain,
+    WorldDimension, TILE_SIZE,
 };
 
 const SIZE: f32 = 512.0;
@@ -229,6 +230,7 @@ impl Map {
         &mut self,
         path: &Path,
         origin: (i32, i32),
+        fields: MergeFields,
     ) -> Result<Option<Bounds>, String> {
         if !is_project(path)? {
             return Err("Select a Rust .wpt project.".to_owned());
@@ -239,12 +241,24 @@ impl Map {
             .find(|terrain| terrain.dimension == self.dimension())
             .ok_or("The source project has no terrain for the active dimension.")?;
         self.finish_stroke();
-        let bounds = self.terrain.merge_from(&source, origin);
+        let bounds = self.terrain.merge_selected_from(&source, origin, fields);
         if let Some(bounds) = bounds {
             self.unsaved = true;
             self.invalidate(bounds);
         }
         Ok(bounds)
+    }
+
+    pub fn mirror(&mut self, axis: MirrorAxis) -> bool {
+        self.finish_stroke();
+        if self.terrain.mirror(axis) {
+            self.tiles.clear();
+            self.unsaved = true;
+            self.demo = false;
+            true
+        } else {
+            false
+        }
     }
 
     pub fn shift_height(&mut self, blocks: i16, move_water: bool) -> bool {
@@ -725,12 +739,17 @@ mod tests {
         worldpainter_terrain_core::world_project::save(&path, &overworld, &[source]).unwrap();
         let mut map = Map::default();
         map.select_or_add_dimension(WorldDimension::Nether);
-        assert!(map.merge_project(&path, (4, 5)).unwrap().is_some());
+        assert!(map
+            .merge_project(&path, (4, 5), MergeFields::default())
+            .unwrap()
+            .is_some());
         assert!((map.terrain.height(4, 5).unwrap() - 40.0).abs() < 0.01);
         map.undo();
         assert!((map.terrain.height(4, 5).unwrap() - 64.0).abs() < 0.01);
         map.select_or_add_dimension(WorldDimension::End);
-        assert!(map.merge_project(&path, (0, 0)).is_err());
+        assert!(map
+            .merge_project(&path, (0, 0), MergeFields::default())
+            .is_err());
         assert!(!map.can_undo());
         std::fs::remove_file(path).unwrap();
     }

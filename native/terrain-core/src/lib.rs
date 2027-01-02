@@ -188,6 +188,57 @@ pub enum WorldDimension {
     End,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct MergeFields {
+    pub height: bool,
+    pub material: bool,
+    pub water: bool,
+    pub biome: bool,
+    pub woodland: bool,
+}
+
+impl Default for MergeFields {
+    fn default() -> Self {
+        Self {
+            height: true,
+            material: true,
+            water: true,
+            biome: true,
+            woodland: true,
+        }
+    }
+}
+
+impl MergeFields {
+    pub fn any(self) -> bool {
+        self.height || self.material || self.water || self.biome || self.woodland
+    }
+
+    fn overlay(self, from: Cell, to: Cell) -> Cell {
+        Cell {
+            height: if self.height { from.height } else { to.height },
+            material: if self.material {
+                from.material
+            } else {
+                to.material
+            },
+            water: if self.water { from.water } else { to.water },
+            biome: if self.biome { from.biome } else { to.biome },
+            woodland: if self.woodland {
+                from.woodland
+            } else {
+                to.woodland
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum MirrorAxis {
+    X,
+    Z,
+}
+
 pub struct Terrain {
     pub dimension: WorldDimension,
     width: u32,
@@ -296,7 +347,20 @@ impl Terrain {
     /// Overlay source columns at the given destination coordinates, clipping to this map.
     /// The destination keeps its dimensions and its dimension identifier. A change to
     /// any number of columns is recorded as one undoable operation.
-    pub fn merge_from(&mut self, source: &Self, (x, z): (i32, i32)) -> Option<Bounds> {
+    pub fn merge_from(&mut self, source: &Self, origin: (i32, i32)) -> Option<Bounds> {
+        self.merge_selected_from(source, origin, MergeFields::default())
+    }
+
+    /// Overlay only the selected terrain fields. An empty selection makes no change.
+    pub fn merge_selected_from(
+        &mut self,
+        source: &Self,
+        (x, z): (i32, i32),
+        fields: MergeFields,
+    ) -> Option<Bounds> {
+        if !fields.any() {
+            return None;
+        }
         let x = i64::from(x);
         let z = i64::from(z);
         let x_start = x.max(0);
@@ -314,7 +378,8 @@ impl Terrain {
             for column in x_start..x_end {
                 let (dx, dz) = (column as u32, row as u32);
                 let before = self.cell(dx, dz);
-                let after = source.cell((column - x) as u32, (row - z) as u32);
+                let after =
+                    fields.overlay(source.cell((column - x) as u32, (row - z) as u32), before);
                 if before != after {
                     self.write_cell(dx, dz, after);
                     changes.push(Change {
@@ -330,6 +395,19 @@ impl Terrain {
             self.record(HistoryEntry::Columns(changes));
         }
         bounds
+    }
+
+    /// Reverse the X or Z coordinates of all columns as one undoable operation.
+    pub fn mirror(&mut self, axis: MirrorAxis) -> bool {
+        let reflected = Self::from_cells(self.width, self.depth, |x, z| match axis {
+            MirrorAxis::X => self.cell(self.width - 1 - x, z),
+            MirrorAxis::Z => self.cell(x, self.depth - 1 - z),
+        });
+        if self.cells().eq(reflected.cells()) {
+            return false;
+        }
+        self.record_grid_change(reflected);
+        true
     }
 
     /// Shift every ground sample, optionally moving stored water levels too.
@@ -926,6 +1004,58 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_selected_biome_and_woodland_preserve_other_fields() {
+        let mut destination = Terrain::from_fn_with_water(3, 5, 65, |_, _| 40.0).unwrap();
+        let source = Terrain::from_cells(2, 1, |_, _| Cell {
+            height: encode(78.0),
+            material: Material::Gravel,
+            water: DRY,
+            biome: Biome::Taiga,
+            woodland: 60,
+        });
+        let before = destination.cell(1, 2);
+        let selected = MergeFields {
+            height: false,
+            material: false,
+            water: false,
+            biome: true,
+            woodland: true,
+        };
+        assert!(destination
+            .merge_selected_from(&source, (1, 2), selected)
+            .is_some());
+        assert_eq!(
+            destination.cell(1, 2),
+            Cell {
+                biome: Biome::Taiga,
+                woodland: 60,
+                ..before
+            }
+        );
+        destination.undo().unwrap();
+        assert_eq!(destination.cell(1, 2), before);
+    }
+
+    #[test]
+    fn mirror_moves_whole_columns_and_undo_restores_the_original() {
+        let mut terrain = Terrain::from_fn(129, 3, |x, z| (x + z * 30) as f32).unwrap();
+        terrain.dimension = WorldDimension::End;
+        terrain.begin_stroke();
+        terrain.dab(0.5, 0.5, 1, 1.0, Brush::Paint(Material::Sand));
+        let original = terrain.cells().collect::<Vec<_>>();
+        assert!(terrain.mirror(MirrorAxis::X));
+        assert_eq!(terrain.cell(128, 0), original[0]);
+        assert!(terrain.mirror(MirrorAxis::Z));
+        assert_eq!(terrain.cell(128, 2), original[0]);
+        assert_eq!(terrain.dimension, WorldDimension::End);
+        terrain.undo().unwrap();
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(original));
+        terrain.redo().unwrap();
+        assert_eq!(terrain.cell(128, 0).material, Material::Sand);
+    }
 
     #[test]
     fn merge_clips_across_tiles_and_restores_all_column_data() {

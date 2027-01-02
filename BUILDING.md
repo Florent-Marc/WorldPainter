@@ -244,8 +244,11 @@ The Rust terrain core exposes `Terrain::merge_from` for overlaying a
 source terrain at a signed block offset. It clips to the destination map,
 copies complete columns and records one undo step. In the editor, choose
 **Merge terrain…**, enter another `.wpt` path and set the signed X/Z offset.
-The source must contain the active dimension. Undo restores the replaced
-columns. The rest of the destination project stays in place.
+The source must contain the active dimension. Choose which fields to merge:
+height, materials, water, biomes and woodland. All are selected by default.
+Undo restores the copied fields in one step. The **Mirror** menu flips
+the active terrain east–west or north–south, with all column data and
+one undo step.
 
 Run the standalone terrain tests from the repository root.
 

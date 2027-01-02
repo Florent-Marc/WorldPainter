@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
-    Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, Terrain, WorldDimension,
-    MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
+    Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, MergeFields, MirrorAxis,
+    Terrain, WorldDimension, MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -356,6 +356,7 @@ struct HeightShift {
 
 #[derive(Default)]
 struct MergeTerrain {
+    fields: MergeFields,
     path: String,
     x: i32,
     z: i32,
@@ -605,6 +606,19 @@ impl Desktop {
                 self.file_action = None;
                 self.merge_terrain = Some(MergeTerrain::default());
             }
+            ui.menu_button("Mirror", |ui| {
+                for (axis, label) in [
+                    (MirrorAxis::X, "Flip east–west"),
+                    (MirrorAxis::Z, "Flip north–south"),
+                ] {
+                    if ui.button(label).clicked() {
+                        if self.map.mirror(axis) {
+                            self.world_status = Some("Terrain mirrored.".to_owned());
+                        }
+                        ui.close();
+                    }
+                }
+            });
             if ui.button("Resize…").clicked() {
                 let (width, depth) = self.map.dimensions();
                 self.file_action = None;
@@ -936,14 +950,21 @@ impl Desktop {
                 ui.label("Offset Z");
                 ui.add(egui::DragValue::new(&mut options.z));
             });
-            ui.label("Overlapping columns are replaced. Undo restores them in one step.");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut options.fields.height, "Height");
+                ui.checkbox(&mut options.fields.material, "Materials");
+                ui.checkbox(&mut options.fields.water, "Water");
+                ui.checkbox(&mut options.fields.biome, "Biomes");
+                ui.checkbox(&mut options.fields.woodland, "Woodland");
+            });
+            ui.label("Undo restores the merged fields in one step.");
             if let Some(error) = &options.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
             ui.horizontal(|ui| {
                 let apply = ui
                     .add_enabled(
-                        !options.path.trim().is_empty(),
+                        !options.path.trim().is_empty() && options.fields.any(),
                         egui::Button::new("Apply merge"),
                     )
                     .clicked();
@@ -955,10 +976,11 @@ impl Desktop {
             .inner
         });
         if response.inner {
-            match self
-                .map
-                .merge_project(Path::new(options.path.trim()), (options.x, options.z))
-            {
+            match self.map.merge_project(
+                Path::new(options.path.trim()),
+                (options.x, options.z),
+                options.fields,
+            ) {
                 Ok(Some(_)) => {
                     self.world_status = Some("Terrain merged.".to_owned());
                     self.merge_terrain = None;
