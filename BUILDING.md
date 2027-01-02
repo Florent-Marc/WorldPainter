@@ -124,7 +124,8 @@ session undo history. Saving to `.wpt` stores all dimensions and the
 active one. Previously saved single-dimension projects still open.
 
 Multi-dimension projects require this version of the Rust editor.
-PNG, Minecraft and Java `.world` exports use the active terrain. The
+PNG and Minecraft exports use the active terrain. Java `.world` exports
+can include all project dimensions. The
 Java bridge still imports one dimension at a time into a new Rust project.
 
 ### Open a WorldPainter project in Rust
@@ -167,10 +168,11 @@ java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
 ### Convert a Rust terrain to a Java WorldPainter project
 
 Launch the Rust editor with `WORLDPAINTER_JAVA_CLASSPATH` set as above.
-Choose **Export .world…**, enter a new file path, and select **Overworld**,
-**Nether**, or **End**. The editor exports a snapshot of the current terrain,
-including unsaved edits. The source dimension is preselected and saved in the `.wpt`, so it
-remains available after reopening. Older `.wpt` projects default to
+Choose **Export .world…** and enter a new file path. For a multi-dimension
+project, **Export all project dimensions** is selected by default. Clear
+it to export just the active terrain to **Overworld**, **Nether**, or **End**.
+Exports include unsaved edits. For single-terrain exports, the dimension
+stored in the `.wpt` is preselected after reopening. Older `.wpt` projects default to
 Overworld. Nether and End projects use `WPTILE05` and require this
 version of the editor or converter.
 
@@ -184,11 +186,10 @@ java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
 
 Open the new `.world` in WorldPainter Java. The project targets Minecraft
 Java 1.19–1.20.4 and includes terrain, water, supported materials and
-painted biomes. The command line uses the dimension stored in the
-`.wpt`. Append `--dimension=overworld`, `--dimension=nether`, or
-`--dimension=end` to override it. Those
-exports include a single flat Overworld tile for WorldPainter Java to
-open at the spawn point. Automatic terrain resolves to grass or
+painted biomes. The command line exports every dimension in a multi-dimension
+`.wpt`. For a single terrain it uses the stored dimension. Append `--dimension=overworld`, `--dimension=nether`, or
+`--dimension=end` to override it. If the export has no Overworld, the converter adds a single flat Overworld
+tile so WorldPainter Java can open at the spawn point. Automatic terrain resolves to grass or
 sand, and woodland maps to the deciduous forest layer at its nearest
 supported density. Ground and water above Y 319 are capped at Y 319.
 Partial edge tiles mark the area outside the terrain as void. The

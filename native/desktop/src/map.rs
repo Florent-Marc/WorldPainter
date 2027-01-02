@@ -271,6 +271,17 @@ impl Map {
         Ok(())
     }
 
+    pub fn has_multiple_dimensions(&self) -> bool {
+        !self.other_terrains.is_empty()
+    }
+
+    pub fn export_other_dimensions(&self) -> Vec<Terrain> {
+        self.other_terrains
+            .iter()
+            .map(Terrain::export_snapshot)
+            .collect()
+    }
+
     pub fn export_snapshot(&mut self) -> Terrain {
         self.finish_stroke();
         self.terrain.export_snapshot()

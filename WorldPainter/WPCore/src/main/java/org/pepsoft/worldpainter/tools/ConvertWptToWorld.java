@@ -12,10 +12,12 @@ import org.pepsoft.worldpainter.layers.DeciduousForest;
 import org.pepsoft.worldpainter.layers.Void;
 
 import java.awt.Point;
+import java.io.ByteArrayInputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -79,6 +81,52 @@ public final class ConvertWptToWorld extends AbstractTool {
     }
 
     private static World2 convert(InputStream input, String name, Dimension.Anchor requestedAnchor) throws IOException {
+        final var factory = TileFactoryFactory.createFlatTileFactory(
+                0, Terrain.GRASS, MIN_Y, MAX_Y_EXCLUSIVE, 64, MIN_Y, false, false);
+        final World2 world = new World2(JAVA_ANVIL_1_19, 0, factory);
+        world.setName(name.replaceFirst("(?i)\\.world$", ""));
+        final PushbackInputStream source = new PushbackInputStream(input, 8);
+        final byte[] magic = source.readNBytes(8);
+        if ("WPMULT01".equals(new String(magic, US_ASCII))) {
+            if (requestedAnchor != null) {
+                throw new IOException("A dimension override requires a single-terrain WPT.");
+            }
+            final int count = source.read();
+            if (count < 2 || count > 3) {
+                throw new IOException("Invalid WPT dimension count.");
+            }
+            for (int i = 0; i < count; i++) {
+                final byte[] size = source.readNBytes(4);
+                if (size.length != 4) {
+                    throw new EOFException("Incomplete WPT dimension size.");
+                }
+                final int length = ByteBuffer.wrap(size).order(LITTLE_ENDIAN).getInt();
+                if (length < 16 || length > 17 + MAX_SIDE * MAX_SIDE * 7) {
+                    throw new IOException("Invalid WPT dimension size.");
+                }
+                final byte[] data = source.readNBytes(length);
+                if (data.length != length) {
+                    throw new EOFException("Incomplete WPT dimension.");
+                }
+                readTerrain(new ByteArrayInputStream(data), world, null);
+            }
+            if (source.read() != -1) {
+                throw new IOException("Unexpected data after the last WPT dimension.");
+            }
+        } else {
+            source.unread(magic);
+            readTerrain(source, world, requestedAnchor);
+        }
+        final Dimension overworld = world.getDimension(NORMAL_DETAIL);
+        if (overworld.getTileCount() == 0) {
+            // WorldPainter Java opens on the Overworld and expects it to have tiles.
+            overworld.addTile(factory.createTile(0, 0));
+            world.setSpawnPoint(new Point(TILE_SIZE / 2, TILE_SIZE / 2));
+        }
+        return world;
+    }
+
+    private static void readTerrain(InputStream input, World2 world, Dimension.Anchor requestedAnchor) throws IOException {
         final byte[] header = input.readNBytes(16);
         if (header.length != 16) {
             throw new EOFException("Incomplete WPT header.");
@@ -109,19 +157,17 @@ public final class ConvertWptToWorld extends AbstractTool {
             throw new IOException("Invalid WPT data length.");
         }
         final ByteBuffer cells = ByteBuffer.wrap(data).order(LITTLE_ENDIAN);
-        final var factory = TileFactoryFactory.createFlatTileFactory(
-                0, Terrain.GRASS, MIN_Y, MAX_Y_EXCLUSIVE, 64, MIN_Y, false, false);
-        final World2 world = new World2(JAVA_ANVIL_1_19, 0, factory);
-        world.setName(name.replaceFirst("(?i)\\.world$", ""));
+        final Dimension overworld = world.getDimension(NORMAL_DETAIL);
+        final Dimension existing = world.getDimension(anchor);
+        if (existing != null && (!anchor.equals(NORMAL_DETAIL) || existing.getTileCount() != 0)) {
+            throw new IOException("Duplicate WPT dimension: " + anchor.getDefaultName());
+        }
         final Dimension target;
         if (anchor.equals(NORMAL_DETAIL)) {
-            target = world.getDimension(NORMAL_DETAIL);
+            target = overworld;
             world.setSpawnPoint(new Point(width / 2, depth / 2));
         } else {
-            // WorldPainter Java opens on the Overworld and expects it to have tiles.
-            world.getDimension(NORMAL_DETAIL).addTile(factory.createTile(0, 0));
-            world.setSpawnPoint(new Point(TILE_SIZE / 2, TILE_SIZE / 2));
-            target = new Dimension(world, anchor.getDefaultName(), 0, factory, anchor);
+            target = new Dimension(world, anchor.getDefaultName(), 0, overworld.getTileFactory(), anchor);
             world.addDimension(target);
         }
         for (int tileZ = 0; tileZ * TILE_SIZE < depth; tileZ++) {
@@ -142,7 +188,6 @@ public final class ConvertWptToWorld extends AbstractTool {
                 target.addTile(tile);
             }
         }
-        return world;
     }
 
     private static void readColumn(ByteBuffer cells, int stride, Tile tile, int x, int z) throws IOException {

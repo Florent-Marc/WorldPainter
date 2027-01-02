@@ -94,12 +94,15 @@ fn import_java_project(
 
 fn export_java_project(
     terrain: &Terrain,
+    other_terrains: &[Terrain],
     path: &Path,
-    dimension: WorldDimension,
+    dimension: Option<WorldDimension>,
 ) -> Result<(), String> {
     let mut command = java_converter("org.pepsoft.worldpainter.tools.ConvertWptToWorld")?;
     command.arg("-").arg(path);
-    command.arg(dimension_argument(dimension));
+    if let Some(dimension) = dimension {
+        command.arg(dimension_argument(dimension));
+    }
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -110,7 +113,9 @@ fn export_java_project(
         })?;
     let stdin = child.stdin.take().expect("converter stdin is piped");
     std::thread::scope(|scope| {
-        let writer = scope.spawn(move || terrain.write_project(stdin));
+        let writer = scope.spawn(move || {
+            worldpainter_terrain_core::world_project::write(stdin, terrain, other_terrains)
+        });
         let output = child.wait_with_output().map_err(|error| error.to_string());
         let written = writer
             .join()
@@ -351,6 +356,7 @@ struct Desktop {
     import_area: ChunkArea,
     world_dimension: WorldDimension,
     export_world_dimension: WorldDimension,
+    export_all_dimensions: bool,
     world_crop: bool,
     world_area: WorldTileArea,
     importing: bool,
@@ -390,6 +396,7 @@ impl Desktop {
             },
             world_dimension: WorldDimension::default(),
             export_world_dimension: WorldDimension::default(),
+            export_all_dimensions: false,
             world_crop: false,
             world_area: WorldTileArea {
                 x: 0,
@@ -559,6 +566,7 @@ impl Desktop {
             {
                 self.file_action = Some(FileAction::ExportWorld);
                 self.export_world_dimension = self.map.dimension();
+                self.export_all_dimensions = self.map.has_multiple_dimensions();
                 self.file_error = None;
                 self.file_path.clear();
             }
@@ -1061,11 +1069,19 @@ impl Desktop {
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("world"));
                 if matches!(action, FileAction::ExportWorld) {
-                    dimension_selector(
-                        ui,
-                        "world-export-dimension",
-                        &mut self.export_world_dimension,
-                    );
+                    if self.map.has_multiple_dimensions() {
+                        ui.checkbox(
+                            &mut self.export_all_dimensions,
+                            "Export all project dimensions",
+                        );
+                    }
+                    if !self.export_all_dimensions {
+                        dimension_selector(
+                            ui,
+                            "world-export-dimension",
+                            &mut self.export_world_dimension,
+                        );
+                    }
                 }
                 if world_project {
                     dimension_selector(ui, "world-import-dimension", &mut self.world_dimension);
@@ -1156,14 +1172,20 @@ impl Desktop {
                                     "Wait for the current terrain operation to finish.".to_owned(),
                                 );
                             } else {
-                                let dimension = self.export_world_dimension;
+                                let dimension = (!self.export_all_dimensions)
+                                    .then_some(self.export_world_dimension);
+                                let others = if self.export_all_dimensions {
+                                    self.map.export_other_dimensions()
+                                } else {
+                                    Vec::new()
+                                };
                                 let terrain = self.map.export_snapshot();
                                 self.start_world_job(
                                     ctx,
                                     false,
                                     "Exporting WorldPainter project…",
                                     move || {
-                                        export_java_project(&terrain, &path, dimension)
+                                        export_java_project(&terrain, &others, &path, dimension)
                                             .map(|()| WorldResult::ExportedWorld)
                                     },
                                 );

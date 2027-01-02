@@ -55,6 +55,14 @@ pub fn replace(path: &Path, active: &Terrain, others: &[Terrain]) -> io::Result<
     replace_project_bytes(path, &encode(active, others)?)
 }
 
+pub fn write(
+    mut writer: impl std::io::Write,
+    active: &Terrain,
+    others: &[Terrain],
+) -> io::Result<()> {
+    writer.write_all(&encode(active, others)?)
+}
+
 fn encode(active: &Terrain, others: &[Terrain]) -> io::Result<Vec<u8>> {
     if others.len() > 2 {
         return Err(invalid("Invalid dimension count"));
