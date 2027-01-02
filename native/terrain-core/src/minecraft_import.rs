@@ -84,6 +84,7 @@ fn empty_cell() -> Cell {
         material: Material::Automatic,
         water: DRY,
         biome: Biome::Automatic,
+        selected: false,
         woodland: 0,
     }
 }

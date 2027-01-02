@@ -45,6 +45,8 @@ pub enum Tool {
     Drain,
     Biome,
     Woodland,
+    AddSelection,
+    RemoveSelection,
 }
 
 #[derive(Clone, Copy)]
@@ -75,6 +77,8 @@ impl BrushSettings {
             Tool::Drain => Some(Brush::Drain),
             Tool::Biome => Some(Brush::Biome(self.biome)),
             Tool::Woodland => Some(Brush::Woodland(self.woodland)),
+            Tool::AddSelection => Some(Brush::Selection(true)),
+            Tool::RemoveSelection => Some(Brush::Selection(false)),
         }
     }
 
@@ -86,7 +90,8 @@ impl BrushSettings {
             | Brush::Water(_)
             | Brush::Drain
             | Brush::Biome(_)
-            | Brush::Woodland(_) => 1.0,
+            | Brush::Woodland(_)
+            | Brush::Selection(_) => 1.0,
         }
     }
 }
@@ -163,6 +168,7 @@ struct Tile {
     contours: TextureHandle,
     biomes: Option<TextureHandle>,
     woodland: Option<TextureHandle>,
+    selection: Option<TextureHandle>,
 }
 
 impl Map {
@@ -599,6 +605,9 @@ impl Map {
                         painter.image(texture.id(), destination, uv, Color32::WHITE);
                     }
                 }
+                if let Some(texture) = &tile.selection {
+                    painter.image(texture.id(), destination, uv, Color32::WHITE);
+                }
                 if contours {
                     painter.image(tile.contours.id(), destination, uv, Color32::WHITE);
                 }
@@ -715,10 +724,16 @@ fn make_tile(ctx: &egui::Context, model: &Terrain, x: u32, z: u32, size: [u32; 2
     let mut contours = Vec::with_capacity(area);
     let mut biomes = Vec::with_capacity(area);
     let mut woodland = Vec::with_capacity(area);
+    let mut selection = Vec::with_capacity(area);
     for row in 0..size[1] {
         for column in 0..size[0] {
             let px = x + column;
             let pz = z + row;
+            selection.push(if model.is_selected(px, pz) {
+                Color32::from_rgba_unmultiplied(255, 215, 72, 100)
+            } else {
+                Color32::TRANSPARENT
+            });
             let height = model.height(px, pz).unwrap();
             biomes.push(biome_colour(model.biome(px, pz).unwrap()));
             let density = model.woodland(px, pz).unwrap();
@@ -792,6 +807,10 @@ fn make_tile(ctx: &egui::Context, model: &Terrain, x: u32, z: u32, size: [u32; 2
             .iter()
             .any(|&colour| colour != Color32::TRANSPARENT)
             .then(|| tex("woodland", woodland)),
+        selection: selection
+            .iter()
+            .any(|&colour| colour != Color32::TRANSPARENT)
+            .then(|| tex("selection", selection)),
     }
 }
 

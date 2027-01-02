@@ -229,6 +229,11 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   change in the active dimension. Enable **Limit to a rectangle** to set
   inclusive X/Z bounds and preview just that area. Confirm to apply one
   full-coverage pass with the current filters and strength. Undo restores the pass in one step.
+- Use **Add to selection** or **Remove from selection** with a brush or
+  **Apply to map…**. The map highlights selected columns. **In selection**
+  and **Outside selection** in **Filters** restrict other tools to the
+  corresponding columns. Projects with a selection use `WPTILE06`, and
+  the Java bridge converts between it and WorldPainter selection layers.
 - Use **Save…** and enter an absolute path for the first save.
   Once a `.wpt` is open or saved, **Save** (Ctrl+S or Command+S) updates that
   project. **Save As…** writes to another path and asks before replacing an

@@ -11,8 +11,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
     Biome, Bounds, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, MergeFields,
-    MirrorAxis, Rotation, Terrain, WaterFilter, WorldDimension, MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT,
-    TILE_SIZE,
+    MirrorAxis, Rotation, SelectionFilter, Terrain, WaterFilter, WorldDimension, MAX_HEIGHT,
+    MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -695,6 +695,8 @@ impl Desktop {
                 (Tool::Drain, "Drain"),
                 (Tool::Biome, "Biome"),
                 (Tool::Woodland, "Woodland"),
+                (Tool::AddSelection, "Add to selection"),
+                (Tool::RemoveSelection, "Remove from selection"),
             ] {
                 if ui
                     .selectable_label(self.brush.tool == tool, label)
@@ -782,6 +784,22 @@ impl Desktop {
                             ui.add(egui::DragValue::new(max).range(*min..=90).suffix("°"));
                         });
                     }
+                    ui.separator();
+                    ui.radio_value(
+                        &mut filter.selection,
+                        SelectionFilter::Any,
+                        "Ignore selection",
+                    );
+                    ui.radio_value(
+                        &mut filter.selection,
+                        SelectionFilter::Inside,
+                        "In selection",
+                    );
+                    ui.radio_value(
+                        &mut filter.selection,
+                        SelectionFilter::Outside,
+                        "Outside selection",
+                    );
                     ui.separator();
                     ui.radio_value(&mut filter.water, WaterFilter::Any, "Any water coverage");
                     ui.radio_value(&mut filter.water, WaterFilter::Dry, "Dry ground only");
@@ -930,7 +948,7 @@ impl Desktop {
                     )
                     .on_hover_text("Use 0% to clear woodland");
                 }
-                Tool::Pan | Tool::Drain => {}
+                Tool::Pan | Tool::Drain | Tool::AddSelection | Tool::RemoveSelection => {}
             }
         });
     }

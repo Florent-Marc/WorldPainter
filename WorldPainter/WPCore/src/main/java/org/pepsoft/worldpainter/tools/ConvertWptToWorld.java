@@ -10,6 +10,7 @@ import org.pepsoft.worldpainter.WorldIO;
 import org.pepsoft.worldpainter.layers.Biome;
 import org.pepsoft.worldpainter.layers.DeciduousForest;
 import org.pepsoft.worldpainter.layers.Void;
+import org.pepsoft.worldpainter.selection.SelectionBlock;
 
 import java.awt.Point;
 import java.io.ByteArrayInputStream;
@@ -136,7 +137,7 @@ public final class ConvertWptToWorld extends AbstractTool {
             case "WPTILE01" -> 3;
             case "WPTILE02" -> 5;
             case "WPTILE03" -> 6;
-            case "WPTILE04", "WPTILE05" -> 7;
+            case "WPTILE04", "WPTILE05", "WPTILE06" -> 7;
             default -> throw new IOException("Unknown WPT format.");
         };
         final ByteBuffer size = ByteBuffer.wrap(header, 8, 8).order(LITTLE_ENDIAN);
@@ -144,7 +145,8 @@ public final class ConvertWptToWorld extends AbstractTool {
         if (width < 1 || width > MAX_SIDE || depth < 1 || depth > MAX_SIDE) {
             throw new IOException("Invalid WPT dimensions.");
         }
-        final Dimension.Anchor storedAnchor = "WPTILE05".equals(version) ? switch (input.read()) {
+        final boolean selectionEncoded = "WPTILE06".equals(version);
+        final Dimension.Anchor storedAnchor = (selectionEncoded || "WPTILE05".equals(version)) ? switch (input.read()) {
             case 0 -> NORMAL_DETAIL;
             case 1 -> NETHER_DETAIL;
             case 2 -> END_DETAIL;
@@ -179,7 +181,7 @@ public final class ConvertWptToWorld extends AbstractTool {
                         final int worldX = tileX * TILE_SIZE + x;
                         if (worldX < width && worldZ < depth) {
                             cells.position((worldZ * width + worldX) * stride);
-                            readColumn(cells, stride, tile, x, z);
+                            readColumn(cells, stride, tile, x, z, selectionEncoded);
                         } else {
                             tile.setBitLayerValue(Void.INSTANCE, x, z, true);
                         }
@@ -190,12 +192,13 @@ public final class ConvertWptToWorld extends AbstractTool {
         }
     }
 
-    private static void readColumn(ByteBuffer cells, int stride, Tile tile, int x, int z) throws IOException {
+    private static void readColumn(ByteBuffer cells, int stride, Tile tile, int x, int z, boolean selectionEncoded) throws IOException {
         final int sample = Short.toUnsignedInt(cells.getShort());
         final int material = Byte.toUnsignedInt(cells.get());
         final int water = stride >= 5 ? cells.getShort() : Short.MIN_VALUE;
         final int biome = stride >= 6 ? Byte.toUnsignedInt(cells.get()) : 0;
-        final int woodland = stride >= 7 ? Byte.toUnsignedInt(cells.get()) : 0;
+        final int woodlandByte = stride >= 7 ? Byte.toUnsignedInt(cells.get()) : 0;
+        final int woodland = selectionEncoded ? woodlandByte & 0x7f : woodlandByte;
         if (material >= MATERIALS.length || biome >= BIOMES.length || woodland > 100
                 || (water != Short.MIN_VALUE && (water < MIN_Y || water > MAX_Y_EXCLUSIVE))) {
             throw new IOException("Invalid WPT column data.");
@@ -208,6 +211,9 @@ public final class ConvertWptToWorld extends AbstractTool {
         tile.setTerrain(x, z, material == 0 ? (flooded ? Terrain.SAND : Terrain.GRASS) : MATERIALS[material]);
         if (biome != 0) {
             tile.setLayerValue(Biome.INSTANCE, x, z, BIOMES[biome]);
+        }
+        if (selectionEncoded && (woodlandByte & 0x80) != 0) {
+            tile.setBitLayerValue(SelectionBlock.INSTANCE, x, z, true);
         }
         if (woodland != 0) {
             tile.setLayerValue(DeciduousForest.INSTANCE, x, z, (woodland * 15 + 50) / 100);

@@ -20,6 +20,7 @@ const TERRAIN_V2: [u8; 8] = *b"WPTILE02";
 const TERRAIN_V3: [u8; 8] = *b"WPTILE03";
 const TERRAIN_V4: [u8; 8] = *b"WPTILE04";
 const TERRAIN_V5: [u8; 8] = *b"WPTILE05";
+const TERRAIN_V6: [u8; 8] = *b"WPTILE06";
 const DRY: i16 = i16::MIN;
 pub const MAX_SIDE: u32 = 2048;
 const UNDO_CELLS: usize = 2048 * 2048;
@@ -131,6 +132,7 @@ pub enum Brush {
     Drain,
     Biome(Biome),
     Woodland(u8),
+    Selection(bool),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -163,8 +165,17 @@ pub enum WaterFilter {
     Submerged,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SelectionFilter {
+    #[default]
+    Any,
+    Inside,
+    Outside,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BrushFilter {
+    pub selection: SelectionFilter,
     /// Inclusive altitude bounds in blocks.
     pub altitude: Option<(i16, i16)>,
     /// Inclusive slope bounds in degrees, between 0 and 90.
@@ -178,7 +189,8 @@ pub struct BrushFilter {
 
 impl BrushFilter {
     pub fn is_active(self) -> bool {
-        self.altitude.is_some()
+        self.selection != SelectionFilter::Any
+            || self.altitude.is_some()
             || self.slope.is_some()
             || self.water != WaterFilter::Any
             || self.material.is_some()
@@ -208,6 +220,7 @@ impl BrushTip {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Cell {
+    selected: bool,
     height: u16,
     material: Material,
     water: i16,
@@ -265,6 +278,7 @@ impl MergeFields {
             },
             water: if self.water { from.water } else { to.water },
             biome: if self.biome { from.biome } else { to.biome },
+            selected: to.selected,
             woodland: if self.woodland {
                 from.woodland
             } else {
@@ -339,6 +353,7 @@ impl Terrain {
             height: encode(height(x, z)),
             material: Material::Automatic,
             biome: Biome::Automatic,
+            selected: false,
             woodland: 0,
             water: DRY,
         }))
@@ -363,6 +378,7 @@ impl Terrain {
             material: Material::Automatic,
             water: DRY,
             biome: Biome::Automatic,
+            selected: false,
             woodland: 0,
         };
         let mut terrain = Self::from_cells(width, depth, |x, z| {
@@ -590,6 +606,7 @@ impl Terrain {
             height: heights[(z * width + x) as usize],
             material: Material::Automatic,
             biome: Biome::Automatic,
+            selected: false,
             woodland: 0,
             water: DRY,
         })
@@ -672,6 +689,10 @@ impl Terrain {
         (x < self.width && z < self.depth).then(|| self.cell(x, z).biome)
     }
 
+    pub fn is_selected(&self, x: u32, z: u32) -> bool {
+        x < self.width && z < self.depth && self.cell(x, z).selected
+    }
+
     pub fn woodland(&self, x: u32, z: u32) -> Option<u8> {
         (x < self.width && z < self.depth).then(|| self.cell(x, z).woodland)
     }
@@ -704,6 +725,7 @@ impl Terrain {
                 height,
                 material: Material::Automatic,
                 biome: Biome::Automatic,
+                selected: false,
                 woodland: 0,
                 water: if decode(height) < f32::from(level) {
                     level
@@ -728,7 +750,7 @@ impl Terrain {
             TERRAIN_V1 => 3,
             TERRAIN_V2 => 5,
             TERRAIN_V3 => 6,
-            TERRAIN_V4 | TERRAIN_V5 => 7,
+            TERRAIN_V4 | TERRAIN_V5 | TERRAIN_V6 => 7,
             _ => 0,
         };
         if stride == 0 || !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&depth) {
@@ -737,7 +759,7 @@ impl Terrain {
                 "Invalid Rust terrain project header",
             ));
         }
-        let dimension = if version == TERRAIN_V5 {
+        let dimension = if matches!(version, TERRAIN_V5 | TERRAIN_V6) {
             let mut dimension = [0];
             reader.read_exact(&mut dimension)?;
             match dimension[0] {
@@ -754,6 +776,8 @@ impl Terrain {
         } else {
             WorldDimension::Overworld
         };
+        let selection_encoded = version == TERRAIN_V6;
+        let woodland_mask = if selection_encoded { 0x7f } else { 0xff };
         let mut data = vec![0; (width * depth) as usize * stride];
         reader.read_exact(&mut data)?;
         if reader.read(&mut [0])? != 0
@@ -761,7 +785,7 @@ impl Terrain {
                 Material::from_byte(cell[2]).is_none()
                     || !valid_water(read_water(cell))
                     || read_biome(cell).is_none()
-                    || read_woodland(cell) > 100
+                    || (read_woodland(cell) & woodland_mask) > 100
             })
         {
             return Err(io::Error::new(
@@ -777,7 +801,8 @@ impl Terrain {
                 material: Material::from_byte(cell[2]).unwrap(),
                 water: read_water(cell),
                 biome: read_biome(cell).unwrap(),
-                woodland: read_woodland(cell),
+                selected: selection_encoded && read_woodland(cell) & 0x80 != 0,
+                woodland: read_woodland(cell) & woodland_mask,
             }
         });
         terrain.dimension = dimension;
@@ -798,10 +823,17 @@ impl Terrain {
     }
 
     fn project_bytes(&self) -> Vec<u8> {
-        let tagged = self.dimension != WorldDimension::Overworld;
+        let selection_encoded = self.cells().any(|cell| cell.selected);
+        let tagged = selection_encoded || self.dimension != WorldDimension::Overworld;
         let mut bytes =
             Vec::with_capacity(16 + usize::from(tagged) + (self.width * self.depth * 7) as usize);
-        bytes.extend(if tagged { TERRAIN_V5 } else { TERRAIN_V4 });
+        bytes.extend(if selection_encoded {
+            TERRAIN_V6
+        } else if tagged {
+            TERRAIN_V5
+        } else {
+            TERRAIN_V4
+        });
         bytes.extend(self.width.to_le_bytes());
         bytes.extend(self.depth.to_le_bytes());
         if tagged {
@@ -812,7 +844,7 @@ impl Terrain {
             bytes.push(cell.material as u8);
             bytes.extend(cell.water.to_le_bytes());
             bytes.push(cell.biome as u8);
-            bytes.push(cell.woodland);
+            bytes.push(cell.woodland | if cell.selected { 0x80 } else { 0 });
         }
         bytes
     }
@@ -1085,9 +1117,11 @@ impl Terrain {
             let before = self.cell(x, z);
             let height = decode(before.height);
             let submerged = before.water != DRY && f32::from(before.water) > height;
-            if altitude
-                .as_ref()
-                .is_some_and(|range| !range.contains(&before.height))
+            if (filter.selection == SelectionFilter::Inside && !before.selected)
+                || (filter.selection == SelectionFilter::Outside && before.selected)
+                || altitude
+                    .as_ref()
+                    .is_some_and(|range| !range.contains(&before.height))
                 || filter
                     .material
                     .is_some_and(|material| material != before.material)
@@ -1121,6 +1155,7 @@ impl Terrain {
                 Brush::Drain => after.water = DRY,
                 Brush::Biome(biome) => after.biome = biome,
                 Brush::Woodland(density) => after.woodland = density.min(100),
+                Brush::Selection(selected) => after.selected = selected,
             }
             (before != after).then_some((before, after))
         })
@@ -1336,6 +1371,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn selection_is_filterable_undoable_and_saved_in_the_project() {
+        let mut terrain =
+            Terrain::from_fn(130, 3, |x, _| if x < 128 { 70.0 } else { 80.0 }).unwrap();
+        let lower = BrushFilter {
+            altitude: Some((70, 70)),
+            ..BrushFilter::default()
+        };
+        assert_eq!(
+            terrain.apply_global_brush(1.0, Brush::Selection(true), lower),
+            384
+        );
+        assert!(terrain.is_selected(127, 2));
+        assert!(!terrain.is_selected(128, 2));
+        let outside = BrushFilter {
+            selection: SelectionFilter::Outside,
+            ..BrushFilter::default()
+        };
+        assert_eq!(
+            terrain.apply_global_brush(1.0, Brush::Paint(Material::Sand), outside),
+            6
+        );
+        assert_eq!(terrain.material(127, 2), Some(Material::Automatic));
+        assert_eq!(terrain.material(128, 2), Some(Material::Sand));
+        let inside = BrushFilter {
+            selection: SelectionFilter::Inside,
+            ..BrushFilter::default()
+        };
+        assert_eq!(
+            terrain.preview_global_brush(1.0, Brush::Paint(Material::Sand), inside),
+            384
+        );
+        let reopened = Terrain::read_project(terrain.project_bytes().as_slice()).unwrap();
+        assert!(reopened.cells().eq(terrain.cells()));
+        assert_eq!(
+            terrain.apply_global_brush(1.0, Brush::Selection(false), inside),
+            384
+        );
+        assert!(!terrain.is_selected(0, 0));
+        terrain.undo().unwrap();
+        assert!(terrain.is_selected(0, 0));
+    }
+
+    #[test]
     fn regional_brush_clips_edges_and_restricts_filter_preview_and_undo() {
         let mut terrain =
             Terrain::from_fn(130, 3, |x, _| if x == 128 { 80.0 } else { 60.0 }).unwrap();
@@ -1411,6 +1489,7 @@ mod tests {
                 Material::Sand
             },
             biome: if x == 2 { Biome::Plains } else { Biome::Forest },
+            selected: false,
             woodland: if x == 3 { 70 } else { 40 },
         });
         let filter = BrushFilter {
@@ -1448,6 +1527,7 @@ mod tests {
     #[test]
     fn brush_filters_intersect_and_measure_slope_across_tile_edges() {
         let mut terrain = Terrain::from_cells(131, 3, |x, z| Cell {
+            selected: false,
             height: encode(match x {
                 0..=127 => 60.0,
                 _ => 75.0,
@@ -1494,6 +1574,7 @@ mod tests {
             },
             water: 70,
             biome: Biome::Swamp,
+            selected: false,
             woodland: 40,
         });
         terrain.dimension = WorldDimension::Nether;
@@ -1529,6 +1610,7 @@ mod tests {
             },
             water: if z == 0 { 70 } else { DRY },
             biome: Biome::Taiga,
+            selected: false,
             woodland: (x % 100) as u8,
         });
         terrain.dimension = WorldDimension::Nether;
@@ -1561,6 +1643,7 @@ mod tests {
             material: Material::Gravel,
             water: DRY,
             biome: Biome::Taiga,
+            selected: false,
             woodland: 60,
         });
         let before = destination.cell(1, 2);
@@ -1613,6 +1696,7 @@ mod tests {
             material: Material::Gravel,
             water: 70,
             biome: Biome::Swamp,
+            selected: false,
             woodland: 40,
         });
         let before = destination.cells().collect::<Vec<_>>();
@@ -1675,6 +1759,7 @@ mod tests {
             material: Material::Sand,
             water: if x == 0 { DRY } else { 70 },
             biome: Biome::Swamp,
+            selected: false,
             woodland: 40,
         });
         let original = terrain.cells().collect::<Vec<_>>();
@@ -1733,6 +1818,7 @@ mod tests {
             material: Material::Sand,
             water: 70,
             biome: Biome::Swamp,
+            selected: false,
             woodland: 40,
         });
         let resized = old.resized((132, 4), (-2, 1), 81.0).unwrap();
@@ -1750,6 +1836,7 @@ mod tests {
                     material: Material::Automatic,
                     water: DRY,
                     biome: Biome::Automatic,
+                    selected: false,
                     woodland: 0,
                 }
             );

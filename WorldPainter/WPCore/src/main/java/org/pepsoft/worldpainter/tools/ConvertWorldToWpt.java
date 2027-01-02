@@ -14,6 +14,8 @@ import org.pepsoft.worldpainter.layers.NotPresentBlock;
 import org.pepsoft.worldpainter.layers.PineForest;
 import org.pepsoft.worldpainter.layers.SwampLand;
 import org.pepsoft.worldpainter.layers.Void;
+import org.pepsoft.worldpainter.selection.SelectionBlock;
+import org.pepsoft.worldpainter.selection.SelectionChunk;
 
 import java.awt.Point;
 import java.io.InputStream;
@@ -130,6 +132,7 @@ public final class ConvertWorldToWpt extends AbstractTool {
     }
 
     private static byte[] convert(Dimension dimension, TileArea area, byte dimensionId) {
+        boolean selectionEncoded = false;
         final Tile[][] tiles = new Tile[area.depth][area.width];
         for (int z = 0; z < area.depth; z++) {
             for (int x = 0; x < area.width; x++) {
@@ -138,13 +141,14 @@ public final class ConvertWorldToWpt extends AbstractTool {
                     throw new IllegalArgumentException("Missing tile at " + (area.x + x) + ", " + (area.z + z)
                             + ". Select a fully populated rectangle of tiles.");
                 }
+                selectionEncoded |= tile.hasLayer(SelectionBlock.INSTANCE) || tile.hasLayer(SelectionChunk.INSTANCE);
                 tiles[z][x] = tile;
             }
         }
         final int width = area.width * TILE_SIZE, depth = area.depth * TILE_SIZE;
-        final boolean tagged = dimensionId != 0;
+        final boolean tagged = selectionEncoded || dimensionId != 0;
         final ByteBuffer output = ByteBuffer.allocate((tagged ? 17 : 16) + width * depth * 7).order(LITTLE_ENDIAN);
-        output.put(new byte[] {'W', 'P', 'T', 'I', 'L', 'E', '0', (byte) (tagged ? '5' : '4')});
+        output.put(new byte[] {'W', 'P', 'T', 'I', 'L', 'E', '0', (byte) (selectionEncoded ? '6' : tagged ? '5' : '4')});
         output.putInt(width).putInt(depth);
         if (tagged) {
             output.put(dimensionId);
@@ -152,13 +156,13 @@ public final class ConvertWorldToWpt extends AbstractTool {
         for (int z = 0; z < depth; z++) {
             for (int x = 0; x < width; x++) {
                 final Tile tile = tiles[z / TILE_SIZE][x / TILE_SIZE];
-                writeColumn(output, tile, x % TILE_SIZE, z % TILE_SIZE);
+                writeColumn(output, tile, x % TILE_SIZE, z % TILE_SIZE, selectionEncoded);
             }
         }
         return output.array();
     }
 
-    private static void writeColumn(ByteBuffer out, Tile tile, int x, int z) {
+    private static void writeColumn(ByteBuffer out, Tile tile, int x, int z, boolean selectionEncoded) {
         if (tile.getBitLayerValue(Void.INSTANCE, x, z)
                 || tile.getBitLayerValue(NotPresent.INSTANCE, x, z)
                 || tile.getBitLayerValue(NotPresentBlock.INSTANCE, x, z)) {
@@ -193,7 +197,10 @@ public final class ConvertWorldToWpt extends AbstractTool {
         final int woodland = Math.max(
                 Math.max(tile.getLayerValue(DeciduousForest.INSTANCE, x, z), tile.getLayerValue(PineForest.INSTANCE, x, z)),
                 Math.max(tile.getLayerValue(SwampLand.INSTANCE, x, z), tile.getLayerValue(Jungle.INSTANCE, x, z)));
-        out.put((byte) ((woodland * 100 + 7) / 15));
+        final boolean selected = selectionEncoded &&
+                (tile.getBitLayerValue(SelectionBlock.INSTANCE, x, z)
+                        || tile.getBitLayerValue(SelectionChunk.INSTANCE, x, z));
+        out.put((byte) (((woodland * 100 + 7) / 15) | (selected ? 0x80 : 0)));
     }
 
     private record TileArea(int x, int z, int width, int depth) {
