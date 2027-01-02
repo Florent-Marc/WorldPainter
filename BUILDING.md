@@ -152,6 +152,24 @@ java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
   org.pepsoft.worldpainter.tools.ConvertWorldToWpt input.world output.wpt -2 0 4 3
 ```
 
+### Convert a Rust terrain to a Java WorldPainter project
+
+With the standalone JAR built from this branch, save the Rust terrain as a
+`.wpt`, then run the converter from the repository root.
+
+```sh
+java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
+  org.pepsoft.worldpainter.tools.ConvertWptToWorld terrain.wpt terrain.world
+```
+
+Open the new `.world` in WorldPainter Java. The converter creates an
+Overworld for Minecraft Java 1.19–1.20.4, with the terrain, water, supported
+materials and painted biomes. Automatic terrain resolves to grass or
+sand, and woodland maps to the deciduous forest layer at its nearest
+supported density. Ground and water above Y 319 are capped at Y 319.
+Partial edge tiles mark the area outside the terrain as void. The
+converter preserves existing files at the output path.
+
 ### Rust terrain editing
 
 The desktop now uses the separate `native/terrain-core` crate for height
