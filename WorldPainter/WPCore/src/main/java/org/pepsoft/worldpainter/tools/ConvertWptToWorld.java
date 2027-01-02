@@ -26,6 +26,8 @@ import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.WRITE;
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE;
 import static org.pepsoft.worldpainter.DefaultPlugin.JAVA_ANVIL_1_19;
+import static org.pepsoft.worldpainter.Dimension.Anchor.END_DETAIL;
+import static org.pepsoft.worldpainter.Dimension.Anchor.NETHER_DETAIL;
 import static org.pepsoft.worldpainter.Dimension.Anchor.NORMAL_DETAIL;
 
 /** Creates a new Java WorldPainter project from a Rust terrain file. */
@@ -43,14 +45,21 @@ public final class ConvertWptToWorld extends AbstractTool {
 
     public static void main(String[] args) {
         try {
-            if (args.length != 2) {
-                throw new IllegalArgumentException("Usage: ConvertWptToWorld input.wpt|- output.world");
+            if (args.length != 2 && args.length != 3) {
+                throw new IllegalArgumentException(
+                        "Usage: ConvertWptToWorld input.wpt|- output.world [--dimension=overworld|nether|end]");
             }
+            final Dimension.Anchor anchor = switch (args.length == 2 ? "--dimension=overworld" : args[2]) {
+                case "--dimension=overworld" -> NORMAL_DETAIL;
+                case "--dimension=nether" -> NETHER_DETAIL;
+                case "--dimension=end" -> END_DETAIL;
+                default -> throw new IllegalArgumentException("Unknown dimension option: " + args[2]);
+            };
             final Path output = Path.of(args[1]);
             initialisePlatform();
             final World2 world;
             try (InputStream input = "-".equals(args[0]) ? System.in : Files.newInputStream(Path.of(args[0]))) {
-                world = convert(input, output.getFileName().toString());
+                world = convert(input, output.getFileName().toString(), anchor);
             }
             final OutputStream stream = Files.newOutputStream(output, CREATE_NEW, WRITE);
             try (stream) {
@@ -69,7 +78,7 @@ public final class ConvertWptToWorld extends AbstractTool {
         }
     }
 
-    private static World2 convert(InputStream input, String name) throws IOException {
+    private static World2 convert(InputStream input, String name, Dimension.Anchor anchor) throws IOException {
         final byte[] header = input.readNBytes(16);
         if (header.length != 16) {
             throw new EOFException("Incomplete WPT header.");
@@ -96,8 +105,17 @@ public final class ConvertWptToWorld extends AbstractTool {
                 0, Terrain.GRASS, MIN_Y, MAX_Y_EXCLUSIVE, 64, MIN_Y, false, false);
         final World2 world = new World2(JAVA_ANVIL_1_19, 0, factory);
         world.setName(name.replaceFirst("(?i)\\.world$", ""));
-        world.setSpawnPoint(new Point(width / 2, depth / 2));
-        final Dimension surface = world.getDimension(NORMAL_DETAIL);
+        final Dimension target;
+        if (anchor.equals(NORMAL_DETAIL)) {
+            target = world.getDimension(NORMAL_DETAIL);
+            world.setSpawnPoint(new Point(width / 2, depth / 2));
+        } else {
+            // WorldPainter Java opens on the Overworld and expects it to have tiles.
+            world.getDimension(NORMAL_DETAIL).addTile(factory.createTile(0, 0));
+            world.setSpawnPoint(new Point(TILE_SIZE / 2, TILE_SIZE / 2));
+            target = new Dimension(world, anchor.getDefaultName(), 0, factory, anchor);
+            world.addDimension(target);
+        }
         for (int tileZ = 0; tileZ * TILE_SIZE < depth; tileZ++) {
             for (int tileX = 0; tileX * TILE_SIZE < width; tileX++) {
                 final Tile tile = new Tile(tileX, tileZ, MIN_Y, MAX_Y_EXCLUSIVE);
@@ -113,7 +131,7 @@ public final class ConvertWptToWorld extends AbstractTool {
                         }
                     }
                 }
-                surface.addTile(tile);
+                target.addTile(tile);
             }
         }
         return world;

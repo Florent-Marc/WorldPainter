@@ -62,6 +62,19 @@ impl WorldDimension {
     }
 }
 
+fn dimension_selector(ui: &mut egui::Ui, id: &str, selected: &mut WorldDimension) {
+    ui.horizontal(|ui| {
+        ui.label("Dimension");
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(selected.label())
+            .show_ui(ui, |ui| {
+                for dimension in WorldDimension::ALL {
+                    ui.selectable_value(selected, dimension, dimension.label());
+                }
+            });
+    });
+}
+
 fn import_java_project(
     path: &Path,
     dimension: WorldDimension,
@@ -87,10 +100,17 @@ fn import_java_project(
     Terrain::read_project(output.stdout.as_slice()).map_err(|error| error.to_string())
 }
 
-fn export_java_project(terrain: &Terrain, path: &Path) -> Result<(), String> {
-    let mut child = java_converter("org.pepsoft.worldpainter.tools.ConvertWptToWorld")?
-        .arg("-")
-        .arg(path)
+fn export_java_project(
+    terrain: &Terrain,
+    path: &Path,
+    dimension: WorldDimension,
+) -> Result<(), String> {
+    let mut command = java_converter("org.pepsoft.worldpainter.tools.ConvertWptToWorld")?;
+    command.arg("-").arg(path);
+    if let Some(argument) = dimension.converter_arg() {
+        command.arg(argument);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -263,7 +283,7 @@ enum WorldResult {
     Exported,
     ExportedWorld,
     Imported(Terrain),
-    ImportedWorld(Result<Terrain, String>),
+    ImportedWorld(WorldDimension, Result<Terrain, String>),
 }
 
 struct NewTerrain {
@@ -340,6 +360,8 @@ struct Desktop {
     world_status: Option<String>,
     import_area: ChunkArea,
     world_dimension: WorldDimension,
+    terrain_dimension: WorldDimension,
+    export_world_dimension: WorldDimension,
     world_crop: bool,
     world_area: WorldTileArea,
     importing: bool,
@@ -378,6 +400,8 @@ impl Desktop {
                 depth: 1,
             },
             world_dimension: WorldDimension::default(),
+            terrain_dimension: WorldDimension::default(),
+            export_world_dimension: WorldDimension::default(),
             world_crop: false,
             world_area: WorldTileArea {
                 x: 0,
@@ -546,6 +570,7 @@ impl Desktop {
                 .clicked()
             {
                 self.file_action = Some(FileAction::ExportWorld);
+                self.export_world_dimension = self.terrain_dimension;
                 self.file_error = None;
                 self.file_path.clear();
             }
@@ -773,18 +798,21 @@ impl Desktop {
                     terrain.depth()
                 );
                 self.map.replace_terrain(terrain);
+                self.terrain_dimension = WorldDimension::Overworld;
                 status
             }
-            Ok(Ok(WorldResult::ImportedWorld(Ok(terrain)))) => {
+            Ok(Ok(WorldResult::ImportedWorld(dimension, Ok(terrain)))) => {
                 let status = format!(
-                    "Imported WorldPainter surface ({} × {} blocks). Save as .wpt.",
+                    "Imported WorldPainter {} surface ({} × {} blocks). Save as .wpt.",
+                    dimension.label(),
                     terrain.width(),
                     terrain.depth()
                 );
                 self.map.replace_terrain(terrain);
+                self.terrain_dimension = dimension;
                 status
             }
-            Ok(Ok(WorldResult::ImportedWorld(Err(error)))) => {
+            Ok(Ok(WorldResult::ImportedWorld(_, Err(error)))) => {
                 self.file_error = Some(error);
                 self.file_action = Some(FileAction::Open);
                 "WorldPainter import failed.".to_owned()
@@ -986,6 +1014,7 @@ impl Desktop {
                     terrain.depth()
                 ));
                 self.map.replace_terrain(terrain);
+                self.terrain_dimension = WorldDimension::Overworld;
                 self.new_terrain = None;
             }
         } else if response.should_close() {
@@ -1045,18 +1074,15 @@ impl Desktop {
                     && Path::new(self.file_path.trim())
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("world"));
+                if matches!(action, FileAction::ExportWorld) {
+                    dimension_selector(
+                        ui,
+                        "world-export-dimension",
+                        &mut self.export_world_dimension,
+                    );
+                }
                 if world_project {
-                    egui::ComboBox::from_id_salt("world-import-dimension")
-                        .selected_text(self.world_dimension.label())
-                        .show_ui(ui, |ui| {
-                            for dimension in WorldDimension::ALL {
-                                ui.selectable_value(
-                                    &mut self.world_dimension,
-                                    dimension,
-                                    dimension.label(),
-                                );
-                            }
-                        });
+                    dimension_selector(ui, "world-import-dimension", &mut self.world_dimension);
                     ui.checkbox(
                         &mut self.world_crop,
                         "Import a rectangle of WorldPainter tiles",
@@ -1144,13 +1170,14 @@ impl Desktop {
                                     "Wait for the current terrain operation to finish.".to_owned(),
                                 );
                             } else {
+                                let dimension = self.export_world_dimension;
                                 let terrain = self.map.export_snapshot();
                                 self.start_world_job(
                                     ctx,
                                     false,
                                     "Exporting WorldPainter project…",
                                     move || {
-                                        export_java_project(&terrain, &path)
+                                        export_java_project(&terrain, &path, dimension)
                                             .map(|()| WorldResult::ExportedWorld)
                                     },
                                 );
@@ -1182,9 +1209,10 @@ impl Desktop {
                                     true,
                                     "Importing WorldPainter project…",
                                     move || {
-                                        Ok(WorldResult::ImportedWorld(import_java_project(
-                                            &path, dimension, area,
-                                        )))
+                                        Ok(WorldResult::ImportedWorld(
+                                            dimension,
+                                            import_java_project(&path, dimension, area),
+                                        ))
                                     },
                                 );
                             }
@@ -1206,7 +1234,12 @@ impl Desktop {
                                 self.map.save(&path)
                             };
                             match result {
-                                Ok(()) => self.file_action = None,
+                                Ok(()) => {
+                                    if matches!(action, FileAction::Open) {
+                                        self.terrain_dimension = WorldDimension::Overworld;
+                                    }
+                                    self.file_action = None;
+                                }
                                 Err(error) => self.file_error = Some(error),
                             }
                         }
