@@ -354,6 +354,14 @@ struct HeightShift {
     out_of_range: bool,
 }
 
+#[derive(Default)]
+struct MergeTerrain {
+    path: String,
+    x: i32,
+    z: i32,
+    error: Option<String>,
+}
+
 struct Desktop {
     settings: Settings,
     map: Map,
@@ -362,6 +370,7 @@ struct Desktop {
     file_action: Option<FileAction>,
     new_terrain: Option<NewTerrain>,
     resize_terrain: Option<ResizeTerrain>,
+    merge_terrain: Option<MergeTerrain>,
     height_shift: Option<HeightShift>,
     file_path: String,
     file_error: Option<String>,
@@ -398,6 +407,7 @@ impl Desktop {
             file_action: None,
             new_terrain: None,
             resize_terrain: None,
+            merge_terrain: None,
             height_shift: None,
             file_path: String::new(),
             file_error: None,
@@ -478,6 +488,7 @@ impl Desktop {
             )
             || self.new_terrain.is_some()
             || self.resize_terrain.is_some()
+            || self.merge_terrain.is_some()
             || self.height_shift.is_some()
             || self.leave_terrain.is_some()
     }
@@ -589,6 +600,10 @@ impl Desktop {
                 self.export_all_dimensions = self.map.has_multiple_dimensions();
                 self.file_error = None;
                 self.file_path.clear();
+            }
+            if ui.button("Merge terrain…").clicked() {
+                self.file_action = None;
+                self.merge_terrain = Some(MergeTerrain::default());
             }
             if ui.button("Resize…").clicked() {
                 let (width, depth) = self.map.dimensions();
@@ -897,6 +912,65 @@ impl Desktop {
             }
         } else if response.should_close() {
             self.height_shift = None;
+        }
+    }
+
+    fn merge_terrain_dialog(&mut self, ctx: &egui::Context) {
+        let Some(options) = &mut self.merge_terrain else {
+            return;
+        };
+        let response = egui::Modal::new(egui::Id::new("merge-terrain")).show(ctx, |ui| {
+            ui.heading("Merge terrain");
+            ui.label(format!(
+                "Source project must contain {}.",
+                dimension_label(self.map.dimension())
+            ));
+            ui.add(
+                egui::TextEdit::singleline(&mut options.path)
+                    .hint_text("Source .wpt path")
+                    .desired_width(325.0),
+            );
+            ui.horizontal(|ui| {
+                ui.label("Offset X");
+                ui.add(egui::DragValue::new(&mut options.x));
+                ui.label("Offset Z");
+                ui.add(egui::DragValue::new(&mut options.z));
+            });
+            ui.label("Overlapping columns are replaced. Undo restores them in one step.");
+            if let Some(error) = &options.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.horizontal(|ui| {
+                let apply = ui
+                    .add_enabled(
+                        !options.path.trim().is_empty(),
+                        egui::Button::new("Apply merge"),
+                    )
+                    .clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                apply
+            })
+            .inner
+        });
+        if response.inner {
+            match self
+                .map
+                .merge_project(Path::new(options.path.trim()), (options.x, options.z))
+            {
+                Ok(Some(_)) => {
+                    self.world_status = Some("Terrain merged.".to_owned());
+                    self.merge_terrain = None;
+                }
+                Ok(None) => {
+                    options.error =
+                        Some("No overlapping columns changed. Check the offset.".to_owned())
+                }
+                Err(error) => options.error = Some(error),
+            }
+        } else if response.should_close() {
+            self.merge_terrain = None;
         }
     }
 
@@ -1504,6 +1578,7 @@ impl eframe::App for Desktop {
         self.replace_project_dialog(ctx);
         self.new_terrain_dialog(ctx);
         self.resize_terrain_dialog(ctx);
+        self.merge_terrain_dialog(ctx);
         self.height_shift_dialog(ctx);
         self.unsaved_changes_dialog(ctx);
     }

@@ -225,6 +225,28 @@ impl Map {
         }
     }
 
+    pub fn merge_project(
+        &mut self,
+        path: &Path,
+        origin: (i32, i32),
+    ) -> Result<Option<Bounds>, String> {
+        if !is_project(path)? {
+            return Err("Select a Rust .wpt project.".to_owned());
+        }
+        let source = worldpainter_terrain_core::world_project::open(path)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|terrain| terrain.dimension == self.dimension())
+            .ok_or("The source project has no terrain for the active dimension.")?;
+        self.finish_stroke();
+        let bounds = self.terrain.merge_from(&source, origin);
+        if let Some(bounds) = bounds {
+            self.unsaved = true;
+            self.invalidate(bounds);
+        }
+        Ok(bounds)
+    }
+
     pub fn shift_height(&mut self, blocks: i16, move_water: bool) -> bool {
         self.finish_stroke();
         if self.terrain.shift_height(blocks, move_water) {
@@ -692,6 +714,26 @@ pub fn biome_colour(biome: Biome) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_project_uses_the_matching_dimension_and_keeps_destination_history() {
+        let path =
+            std::env::temp_dir().join(format!("worldpainter-merge-{}.wpt", std::process::id()));
+        let mut source = Terrain::from_fn(3, 5, |_, _| 40.0).unwrap();
+        source.dimension = WorldDimension::Nether;
+        let overworld = Terrain::from_fn(3, 5, |_, _| 90.0).unwrap();
+        worldpainter_terrain_core::world_project::save(&path, &overworld, &[source]).unwrap();
+        let mut map = Map::default();
+        map.select_or_add_dimension(WorldDimension::Nether);
+        assert!(map.merge_project(&path, (4, 5)).unwrap().is_some());
+        assert!((map.terrain.height(4, 5).unwrap() - 40.0).abs() < 0.01);
+        map.undo();
+        assert!((map.terrain.height(4, 5).unwrap() - 64.0).abs() < 0.01);
+        map.select_or_add_dimension(WorldDimension::End);
+        assert!(map.merge_project(&path, (0, 0)).is_err());
+        assert!(!map.can_undo());
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn editing_dimensions_keeps_their_history_and_saves_them_together() {
