@@ -697,6 +697,7 @@ impl Desktop {
                 (Tool::Woodland, "Woodland"),
                 (Tool::AddSelection, "Add to selection"),
                 (Tool::RemoveSelection, "Remove from selection"),
+                (Tool::CopySelection, "Copy Selection"),
             ] {
                 if ui
                     .selectable_label(self.brush.tool == tool, label)
@@ -728,6 +729,24 @@ impl Desktop {
                 self.map.redo();
             }
         });
+        if self.brush.tool == Tool::CopySelection {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Click on the map to place the selection.");
+                let fields = &mut self.brush.copy_fields;
+                ui.checkbox(&mut fields.height, "Height");
+                ui.checkbox(&mut fields.material, "Materials");
+                ui.checkbox(&mut fields.water, "Water");
+                ui.checkbox(&mut fields.biome, "Biomes");
+                ui.checkbox(&mut fields.woodland, "Woodland");
+                ui.add_enabled_ui(fields.woodland, |ui| {
+                    ui.checkbox(
+                        &mut self.brush.replace_woodland,
+                        "Replace existing woodland",
+                    );
+                });
+            });
+            return;
+        }
         if self.brush.tool == Tool::Pan {
             return;
         }
@@ -948,7 +967,11 @@ impl Desktop {
                     )
                     .on_hover_text("Use 0% to clear woodland");
                 }
-                Tool::Pan | Tool::Drain | Tool::AddSelection | Tool::RemoveSelection => {}
+                Tool::Pan
+                | Tool::Drain
+                | Tool::AddSelection
+                | Tool::RemoveSelection
+                | Tool::CopySelection => {}
             }
         });
     }

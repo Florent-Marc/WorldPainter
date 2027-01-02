@@ -1,5 +1,6 @@
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, TextureHandle, Vec2};
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use worldpainter_terrain_core::{
@@ -23,6 +24,7 @@ const ROAD: &[(f32, f32)] = &[
 ];
 
 pub struct Map {
+    selection_bounds: OnceCell<Option<Bounds>>,
     other_terrains: Vec<Terrain>,
     tiles: HashMap<(u32, u32), Tile>,
     camera: Camera,
@@ -47,6 +49,7 @@ pub enum Tool {
     Woodland,
     AddSelection,
     RemoveSelection,
+    CopySelection,
 }
 
 #[derive(Clone, Copy)]
@@ -55,6 +58,8 @@ pub struct BrushSettings {
     pub radius: u32,
     pub tip: BrushTip,
     pub filter: BrushFilter,
+    pub copy_fields: MergeFields,
+    pub replace_woodland: bool,
     pub strength: f32,
     pub blend: u32,
     pub target: f32,
@@ -67,7 +72,7 @@ pub struct BrushSettings {
 impl BrushSettings {
     fn operation(self) -> Option<Brush> {
         match self.tool {
-            Tool::Pan => None,
+            Tool::Pan | Tool::CopySelection => None,
             Tool::Raise => Some(Brush::Raise),
             Tool::Lower => Some(Brush::Lower),
             Tool::Smooth => Some(Brush::Smooth),
@@ -103,6 +108,8 @@ impl Default for BrushSettings {
             radius: 16,
             tip: BrushTip::default(),
             filter: BrushFilter::default(),
+            copy_fields: MergeFields::default(),
+            replace_woodland: true,
             strength: 8.0,
             blend: 65,
             target: 70.0,
@@ -118,6 +125,7 @@ impl Default for Map {
     fn default() -> Self {
         Self {
             tiles: HashMap::new(),
+            selection_bounds: OnceCell::new(),
             other_terrains: Vec::new(),
             camera: Camera::default(),
             terrain: Terrain::from_fn_with_water(SIZE as u32, SIZE as u32, 63, |x, z| {
@@ -205,6 +213,7 @@ impl Map {
         self.project_path = None;
         self.other_terrains.clear();
         self.unsaved = true;
+        self.selection_bounds.take();
         self.tiles.clear();
         self.demo = false;
         self.last_dab = None;
@@ -244,6 +253,7 @@ impl Map {
         };
         self.other_terrains
             .push(std::mem::replace(&mut self.terrain, terrain));
+        self.selection_bounds.take();
         self.tiles.clear();
         self.demo = false;
         self.reset();
@@ -258,6 +268,7 @@ impl Map {
         if self.terrain.resize(size, origin, fill) {
             self.unsaved = true;
             self.demo = false;
+            self.selection_bounds.take();
             self.tiles.clear();
             self.reset();
         }
@@ -320,6 +331,7 @@ impl Map {
     }
 
     fn refresh_transformed_terrain(&mut self, old_size: (u32, u32)) {
+        self.selection_bounds.take();
         self.tiles.clear();
         self.unsaved = true;
         self.demo = false;
@@ -332,6 +344,7 @@ impl Map {
         self.finish_stroke();
         if self.terrain.shift_height(blocks, move_water) {
             self.unsaved = true;
+            self.selection_bounds.take();
             self.tiles.clear();
             true
         } else {
@@ -426,6 +439,7 @@ impl Map {
             if let Some(region) = area {
                 self.invalidate(region);
             } else {
+                self.selection_bounds.take();
                 self.tiles.clear();
             }
         }
@@ -464,6 +478,7 @@ impl Map {
         if old_size == self.dimensions() {
             self.invalidate(bounds);
         } else {
+            self.selection_bounds.take();
             self.tiles.clear();
             self.reset();
         }
@@ -475,6 +490,7 @@ impl Map {
     }
 
     fn invalidate(&mut self, bounds: Bounds) {
+        self.selection_bounds.take();
         // Shading also depends on the neighbouring sample.
         let min_x = bounds.min_x.saturating_sub(1) / TILE_SIZE;
         let min_z = bounds.min_z.saturating_sub(1) / TILE_SIZE;
@@ -558,6 +574,20 @@ impl Map {
             }
         }
         let scale = self.camera.zoom * fit;
+        if brush.tool == Tool::CopySelection && response.clicked() {
+            if let Some(cursor) = response.interact_pointer_pos() {
+                let world = self.camera.from_screen(origin, cursor, scale);
+                let target = (world.x.floor() as i32, world.y.floor() as i32);
+                self.finish_stroke();
+                if let Some(bounds) =
+                    self.terrain
+                        .copy_selection(target, brush.copy_fields, brush.replace_woodland)
+                {
+                    self.unsaved = true;
+                    self.invalidate(bounds);
+                }
+            }
+        }
         if let Some(operation) = brush.operation() {
             if response.drag_started_by(egui::PointerButton::Primary) || response.clicked() {
                 self.terrain.begin_stroke();
@@ -637,11 +667,32 @@ impl Map {
 
         if let Some(cursor) = response.hover_pos() {
             let world = self.camera.from_screen(origin, cursor, scale);
+            if brush.tool == Tool::CopySelection {
+                if let Some(bounds) = *self
+                    .selection_bounds
+                    .get_or_init(|| self.terrain.selection_bounds())
+                {
+                    let top_left = Vec2::new(world.x.floor(), world.y.floor());
+                    let size = Vec2::new(
+                        (bounds.max_x - bounds.min_x + 1) as f32,
+                        (bounds.max_z - bounds.min_z + 1) as f32,
+                    );
+                    painter.rect_stroke(
+                        Rect::from_min_size(
+                            self.camera.to_screen(origin, top_left, scale),
+                            size * scale,
+                        ),
+                        0.0,
+                        Stroke::new(1.5_f32, Color32::WHITE),
+                        egui::StrokeKind::Middle,
+                    );
+                }
+            }
             if let Some(height) = (world.x >= 0.0 && world.y >= 0.0)
                 .then(|| self.terrain.height(world.x as u32, world.y as u32))
                 .flatten()
             {
-                if brush.tool != Tool::Pan {
+                if !matches!(brush.tool, Tool::Pan | Tool::CopySelection) {
                     let radius = brush.radius as f32 * scale;
                     let stroke = Stroke::new(1.5_f32, Color32::WHITE);
                     match brush.tip.shape {

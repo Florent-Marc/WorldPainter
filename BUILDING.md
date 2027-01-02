@@ -234,6 +234,11 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   and **Outside selection** in **Filters** restrict other tools to the
   corresponding columns. Projects with a selection use `WPTILE06`, and
   the Java bridge converts between it and WorldPainter selection layers.
+  Choose **Copy Selection** and click to place the top-left corner of the
+  selected area. You can choose which supported fields to copy. Overlap
+  uses the original source columns, the selection itself stays in place,
+  and Undo reverts the placement in one step. The Rust tool copies onto
+  existing terrain using the Java tool's default placement mode.
 - Use **Save…** and enter an absolute path for the first save.
   Once a `.wpt` is open or saved, **Save** (Ctrl+S or Command+S) updates that
   project. **Save As…** writes to another path and asks before replacing an

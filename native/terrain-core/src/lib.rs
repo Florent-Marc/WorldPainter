@@ -551,6 +551,73 @@ impl Terrain {
         Ok(self.record_reorientation(scaled))
     }
 
+    pub fn selection_bounds(&self) -> Option<Bounds> {
+        let mut bounds = None;
+        for (index, cell) in self.cells().enumerate() {
+            if cell.selected {
+                include(
+                    &mut bounds,
+                    index as u32 % self.width,
+                    index as u32 / self.width,
+                );
+            }
+        }
+        bounds
+    }
+
+    /// Copy the selected columns so their bounding rectangle starts at the target.
+    /// Selection holes and destination selection flags are kept, including when regions overlap.
+    pub fn copy_selection(
+        &mut self,
+        target: (i32, i32),
+        fields: MergeFields,
+        replace_woodland: bool,
+    ) -> Option<Bounds> {
+        if !fields.any() {
+            return None;
+        }
+        let source = self.selection_bounds()?;
+        let dx = i64::from(target.0) - i64::from(source.min_x);
+        let dz = i64::from(target.1) - i64::from(source.min_z);
+        if dx == 0 && dz == 0 {
+            return None;
+        }
+        let left = i64::from(source.min_x).max(-dx);
+        let right = i64::from(source.max_x).min(i64::from(self.width - 1) - dx);
+        let top = i64::from(source.min_z).max(-dz);
+        let bottom = i64::from(source.max_z).min(i64::from(self.depth - 1) - dz);
+        let mut changes = Vec::new();
+        for row in top..=bottom {
+            for column in left..=right {
+                let from = self.cell(column as u32, row as u32);
+                if !from.selected {
+                    continue;
+                }
+                let x = (column + dx) as u32;
+                let z = (row + dz) as u32;
+                let before = self.cell(x, z);
+                let mut after = fields.overlay(from, before);
+                if !replace_woodland && from.woodland == 0 {
+                    after.woodland = before.woodland;
+                }
+                if before != after {
+                    changes.push(Change {
+                        index: (z * self.width + x) as usize,
+                        before,
+                        after,
+                    });
+                }
+            }
+        }
+        if changes.is_empty() {
+            return None;
+        }
+        self.finish_stroke();
+        let bounds = self.apply(&changes, true);
+        self.record(HistoryEntry::Columns(changes));
+        bounds
+    }
+
     /// Shift every ground sample, optionally moving stored water levels too.
     /// Returns false if the shift is zero or would exceed the supported height range.
     pub fn shift_height(&mut self, blocks: i16, move_water: bool) -> bool {
@@ -1369,6 +1436,34 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_selection_keeps_holes_and_uses_original_columns_when_overlapping() {
+        let mut terrain = Terrain::from_cells(130, 1, |x, _| Cell {
+            height: encode(x as f32),
+            material: Material::Automatic,
+            water: DRY,
+            biome: Biome::Automatic,
+            woodland: if x == 127 { 50 } else { 0 },
+            selected: matches!(x, 126 | 127 | 129),
+        });
+        let before = terrain.cells().collect::<Vec<_>>();
+        let bounds = terrain
+            .copy_selection((127, 0), MergeFields::default(), false)
+            .unwrap();
+        assert_eq!((bounds.min_x, bounds.max_x), (127, 128));
+        assert_eq!(terrain.cell(127, 0).height, before[126].height);
+        assert_eq!(terrain.woodland(127, 0), Some(50));
+        assert_eq!(terrain.cell(128, 0).height, before[127].height);
+        assert!(!terrain.is_selected(128, 0));
+        assert_eq!(terrain.cell(129, 0), before[129]);
+        assert_eq!(terrain.undo(), Some(bounds));
+        assert!(terrain.cells().eq(before));
+        assert!(terrain
+            .copy_selection((i32::MIN, 0), MergeFields::default(), true)
+            .is_none());
+        assert!(terrain.redo().is_some());
+    }
 
     #[test]
     fn selection_is_filterable_undoable_and_saved_in_the_project() {
