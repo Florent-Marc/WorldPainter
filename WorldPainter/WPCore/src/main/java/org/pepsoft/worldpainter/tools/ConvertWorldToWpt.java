@@ -30,7 +30,7 @@ import static org.pepsoft.worldpainter.Dimension.Anchor.END_DETAIL;
 import static org.pepsoft.worldpainter.Dimension.Anchor.NETHER_DETAIL;
 import static org.pepsoft.worldpainter.Dimension.Anchor.NORMAL_DETAIL;
 
-/** Extracts the supported surface data from a trusted WorldPainter project into a WPTILE04 project. */
+/** Extracts the supported surface data from a trusted WorldPainter project into a WPT project. */
 public final class ConvertWorldToWpt extends AbstractTool {
     private ConvertWorldToWpt() {
     }
@@ -68,7 +68,8 @@ public final class ConvertWorldToWpt extends AbstractTool {
                     ? new TileArea(Integer.parseInt(args[2]), Integer.parseInt(args[3]),
                             Integer.parseInt(args[4]), Integer.parseInt(args[5]))
                     : TileArea.covering(dimension.getTileCoords());
-            final byte[] data = convert(dimension, area);
+            final byte dimensionId = (byte) (anchor.equals(NETHER_DETAIL) ? 1 : anchor.equals(END_DETAIL) ? 2 : 0);
+            final byte[] data = convert(dimension, area, dimensionId);
             if ("-".equals(args[1])) {
                 output.write(data);
                 output.flush();
@@ -84,7 +85,7 @@ public final class ConvertWorldToWpt extends AbstractTool {
         }
     }
 
-    private static byte[] convert(Dimension dimension, TileArea area) {
+    private static byte[] convert(Dimension dimension, TileArea area, byte dimensionId) {
         final Tile[][] tiles = new Tile[area.depth][area.width];
         for (int z = 0; z < area.depth; z++) {
             for (int x = 0; x < area.width; x++) {
@@ -97,9 +98,13 @@ public final class ConvertWorldToWpt extends AbstractTool {
             }
         }
         final int width = area.width * TILE_SIZE, depth = area.depth * TILE_SIZE;
-        final ByteBuffer output = ByteBuffer.allocate(16 + width * depth * 7).order(LITTLE_ENDIAN);
-        output.put(new byte[] {'W', 'P', 'T', 'I', 'L', 'E', '0', '4'});
+        final boolean tagged = dimensionId != 0;
+        final ByteBuffer output = ByteBuffer.allocate((tagged ? 17 : 16) + width * depth * 7).order(LITTLE_ENDIAN);
+        output.put(new byte[] {'W', 'P', 'T', 'I', 'L', 'E', '0', (byte) (tagged ? '5' : '4')});
         output.putInt(width).putInt(depth);
+        if (tagged) {
+            output.put(dimensionId);
+        }
         for (int z = 0; z < depth; z++) {
             for (int x = 0; x < width; x++) {
                 final Tile tile = tiles[z / TILE_SIZE][x / TILE_SIZE];

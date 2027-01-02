@@ -157,8 +157,10 @@ java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
 Launch the Rust editor with `WORLDPAINTER_JAVA_CLASSPATH` set as above.
 Choose **Export .world…**, enter a new file path, and select **Overworld**,
 **Nether**, or **End**. The editor exports a snapshot of the current terrain,
-including unsaved edits. After importing a `.world`, its source dimension
-is preselected during that editing session.
+including unsaved edits. The source dimension is preselected and saved in the `.wpt`, so it
+remains available after reopening. Older `.wpt` projects default to
+Overworld. Nether and End projects use `WPTILE05` and require this
+version of the editor or converter.
 
 To convert an existing `.wpt` from the command line, run the converter
 from the repository root.
@@ -170,8 +172,9 @@ java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
 
 Open the new `.world` in WorldPainter Java. The project targets Minecraft
 Java 1.19–1.20.4 and includes terrain, water, supported materials and
-painted biomes. The command line defaults to Overworld. Append
-`--dimension=nether` or `--dimension=end` for another destination. Those
+painted biomes. The command line uses the dimension stored in the
+`.wpt`. Append `--dimension=overworld`, `--dimension=nether`, or
+`--dimension=end` to override it. Those
 exports include a single flat Overworld tile for WorldPainter Java to
 open at the spawn point. Automatic terrain resolves to grass or
 sand, and woodland maps to the deciduous forest layer at its nearest

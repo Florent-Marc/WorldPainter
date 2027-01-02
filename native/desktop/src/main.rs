@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
-    Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, Terrain, MAX_HEIGHT,
-    MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
+    Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, Terrain, WorldDimension,
+    MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -34,31 +34,19 @@ struct WorldTileArea {
     depth: u32,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-enum WorldDimension {
-    #[default]
-    Overworld,
-    Nether,
-    End,
+fn dimension_label(dimension: WorldDimension) -> &'static str {
+    match dimension {
+        WorldDimension::Overworld => "Overworld",
+        WorldDimension::Nether => "Nether",
+        WorldDimension::End => "End",
+    }
 }
 
-impl WorldDimension {
-    const ALL: [Self; 3] = [Self::Overworld, Self::Nether, Self::End];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Overworld => "Overworld",
-            Self::Nether => "Nether",
-            Self::End => "End",
-        }
-    }
-
-    fn converter_arg(self) -> Option<&'static str> {
-        match self {
-            Self::Overworld => None,
-            Self::Nether => Some("--dimension=nether"),
-            Self::End => Some("--dimension=end"),
-        }
+fn dimension_argument(dimension: WorldDimension) -> &'static str {
+    match dimension {
+        WorldDimension::Overworld => "--dimension=overworld",
+        WorldDimension::Nether => "--dimension=nether",
+        WorldDimension::End => "--dimension=end",
     }
 }
 
@@ -66,10 +54,14 @@ fn dimension_selector(ui: &mut egui::Ui, id: &str, selected: &mut WorldDimension
     ui.horizontal(|ui| {
         ui.label("Dimension");
         egui::ComboBox::from_id_salt(id)
-            .selected_text(selected.label())
+            .selected_text(dimension_label(*selected))
             .show_ui(ui, |ui| {
-                for dimension in WorldDimension::ALL {
-                    ui.selectable_value(selected, dimension, dimension.label());
+                for dimension in [
+                    WorldDimension::Overworld,
+                    WorldDimension::Nether,
+                    WorldDimension::End,
+                ] {
+                    ui.selectable_value(selected, dimension, dimension_label(dimension));
                 }
             });
     });
@@ -90,8 +82,8 @@ fn import_java_project(
             area.depth.to_string(),
         ]);
     }
-    if let Some(argument) = dimension.converter_arg() {
-        command.arg(argument);
+    if dimension != WorldDimension::Overworld {
+        command.arg(dimension_argument(dimension));
     }
     let output = command.output().map_err(|error| {
         format!("Could not start Java. Install Java 17 or newer and check PATH. {error}")
@@ -107,9 +99,7 @@ fn export_java_project(
 ) -> Result<(), String> {
     let mut command = java_converter("org.pepsoft.worldpainter.tools.ConvertWptToWorld")?;
     command.arg("-").arg(path);
-    if let Some(argument) = dimension.converter_arg() {
-        command.arg(argument);
-    }
+    command.arg(dimension_argument(dimension));
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -360,7 +350,6 @@ struct Desktop {
     world_status: Option<String>,
     import_area: ChunkArea,
     world_dimension: WorldDimension,
-    terrain_dimension: WorldDimension,
     export_world_dimension: WorldDimension,
     world_crop: bool,
     world_area: WorldTileArea,
@@ -400,7 +389,6 @@ impl Desktop {
                 depth: 1,
             },
             world_dimension: WorldDimension::default(),
-            terrain_dimension: WorldDimension::default(),
             export_world_dimension: WorldDimension::default(),
             world_crop: false,
             world_area: WorldTileArea {
@@ -570,7 +558,7 @@ impl Desktop {
                 .clicked()
             {
                 self.file_action = Some(FileAction::ExportWorld);
-                self.export_world_dimension = self.terrain_dimension;
+                self.export_world_dimension = self.map.dimension();
                 self.file_error = None;
                 self.file_path.clear();
             }
@@ -798,18 +786,17 @@ impl Desktop {
                     terrain.depth()
                 );
                 self.map.replace_terrain(terrain);
-                self.terrain_dimension = WorldDimension::Overworld;
                 status
             }
-            Ok(Ok(WorldResult::ImportedWorld(dimension, Ok(terrain)))) => {
+            Ok(Ok(WorldResult::ImportedWorld(dimension, Ok(mut terrain)))) => {
                 let status = format!(
                     "Imported WorldPainter {} surface ({} × {} blocks). Save as .wpt.",
-                    dimension.label(),
+                    dimension_label(dimension),
                     terrain.width(),
                     terrain.depth()
                 );
+                terrain.dimension = dimension;
                 self.map.replace_terrain(terrain);
-                self.terrain_dimension = dimension;
                 status
             }
             Ok(Ok(WorldResult::ImportedWorld(_, Err(error)))) => {
@@ -1014,7 +1001,6 @@ impl Desktop {
                     terrain.depth()
                 ));
                 self.map.replace_terrain(terrain);
-                self.terrain_dimension = WorldDimension::Overworld;
                 self.new_terrain = None;
             }
         } else if response.should_close() {
@@ -1234,12 +1220,7 @@ impl Desktop {
                                 self.map.save(&path)
                             };
                             match result {
-                                Ok(()) => {
-                                    if matches!(action, FileAction::Open) {
-                                        self.terrain_dimension = WorldDimension::Overworld;
-                                    }
-                                    self.file_action = None;
-                                }
+                                Ok(()) => self.file_action = None,
                                 Err(error) => self.file_error = Some(error),
                             }
                         }

@@ -41,7 +41,9 @@ const BIOME_NAMES: &[&str] = &[
 impl Terrain {
     /// Copy the terrain for a background export without cloning undo history.
     pub fn export_snapshot(&self) -> Self {
-        Self::from_cells(self.width, self.depth, |x, z| self.cell(x, z))
+        let mut snapshot = Self::from_cells(self.width, self.depth, |x, z| self.cell(x, z));
+        snapshot.dimension = self.dimension;
+        snapshot
     }
 
     /// Write a new Java Edition 1.20.4 world directory; existing paths are rejected.

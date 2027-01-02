@@ -3,7 +3,7 @@ use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, Texture
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use worldpainter_terrain_core::{
-    Biome, Bounds, Brush, BrushShape, BrushTip, Material, Terrain, TILE_SIZE,
+    Biome, Bounds, Brush, BrushShape, BrushTip, Material, Terrain, WorldDimension, TILE_SIZE,
 };
 
 const SIZE: f32 = 512.0;
@@ -160,6 +160,10 @@ impl Map {
         self.demo = false;
         self.last_dab = None;
         self.reset();
+    }
+
+    pub fn dimension(&self) -> WorldDimension {
+        self.terrain.dimension
     }
 
     pub fn dimensions(&self) -> (u32, u32) {

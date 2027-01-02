@@ -49,7 +49,7 @@ public final class ConvertWptToWorld extends AbstractTool {
                 throw new IllegalArgumentException(
                         "Usage: ConvertWptToWorld input.wpt|- output.world [--dimension=overworld|nether|end]");
             }
-            final Dimension.Anchor anchor = switch (args.length == 2 ? "--dimension=overworld" : args[2]) {
+            final Dimension.Anchor anchor = args.length == 2 ? null : switch (args[2]) {
                 case "--dimension=overworld" -> NORMAL_DETAIL;
                 case "--dimension=nether" -> NETHER_DETAIL;
                 case "--dimension=end" -> END_DETAIL;
@@ -78,16 +78,17 @@ public final class ConvertWptToWorld extends AbstractTool {
         }
     }
 
-    private static World2 convert(InputStream input, String name, Dimension.Anchor anchor) throws IOException {
+    private static World2 convert(InputStream input, String name, Dimension.Anchor requestedAnchor) throws IOException {
         final byte[] header = input.readNBytes(16);
         if (header.length != 16) {
             throw new EOFException("Incomplete WPT header.");
         }
-        final int stride = switch (new String(header, 0, 8, US_ASCII)) {
+        final String version = new String(header, 0, 8, US_ASCII);
+        final int stride = switch (version) {
             case "WPTILE01" -> 3;
             case "WPTILE02" -> 5;
             case "WPTILE03" -> 6;
-            case "WPTILE04" -> 7;
+            case "WPTILE04", "WPTILE05" -> 7;
             default -> throw new IOException("Unknown WPT format.");
         };
         final ByteBuffer size = ByteBuffer.wrap(header, 8, 8).order(LITTLE_ENDIAN);
@@ -95,6 +96,13 @@ public final class ConvertWptToWorld extends AbstractTool {
         if (width < 1 || width > MAX_SIDE || depth < 1 || depth > MAX_SIDE) {
             throw new IOException("Invalid WPT dimensions.");
         }
+        final Dimension.Anchor storedAnchor = "WPTILE05".equals(version) ? switch (input.read()) {
+            case 0 -> NORMAL_DETAIL;
+            case 1 -> NETHER_DETAIL;
+            case 2 -> END_DETAIL;
+            default -> throw new IOException("Unknown or missing WPT dimension.");
+        } : NORMAL_DETAIL;
+        final Dimension.Anchor anchor = requestedAnchor != null ? requestedAnchor : storedAnchor;
         final int length = width * depth * stride;
         final byte[] data = input.readNBytes(length);
         if (data.length != length || input.read() != -1) {

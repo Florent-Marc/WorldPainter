@@ -18,6 +18,7 @@ const TERRAIN_V1: [u8; 8] = *b"WPTILE01";
 const TERRAIN_V2: [u8; 8] = *b"WPTILE02";
 const TERRAIN_V3: [u8; 8] = *b"WPTILE03";
 const TERRAIN_V4: [u8; 8] = *b"WPTILE04";
+const TERRAIN_V5: [u8; 8] = *b"WPTILE05";
 const DRY: i16 = i16::MIN;
 pub const MAX_SIDE: u32 = 2048;
 const UNDO_CELLS: usize = 2048 * 2048;
@@ -177,7 +178,17 @@ struct Tile {
     cells: Vec<Cell>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum WorldDimension {
+    #[default]
+    Overworld,
+    Nether,
+    End,
+}
+
 pub struct Terrain {
+    pub dimension: WorldDimension,
     width: u32,
     depth: u32,
     tiles_wide: u32,
@@ -254,7 +265,7 @@ impl Terrain {
             biome: Biome::Automatic,
             woodland: 0,
         };
-        Some(Self::from_cells(width, depth, |x, z| {
+        let mut terrain = Self::from_cells(width, depth, |x, z| {
             let old_x = i64::from(origin_x) + i64::from(x);
             let old_z = i64::from(origin_z) + i64::from(z);
             if (0..i64::from(self.width)).contains(&old_x)
@@ -264,7 +275,9 @@ impl Terrain {
             } else {
                 fill
             }
-        }))
+        });
+        terrain.dimension = self.dimension;
+        Some(terrain)
     }
 
     /// Resize the active terrain as a single undoable operation.
@@ -361,6 +374,7 @@ impl Terrain {
             }
         }
         Self {
+            dimension: WorldDimension::default(),
             width,
             depth,
             tiles_wide,
@@ -466,11 +480,12 @@ impl Terrain {
         reader.read_exact(&mut header)?;
         let width = u32::from_le_bytes(header[8..12].try_into().unwrap());
         let depth = u32::from_le_bytes(header[12..16].try_into().unwrap());
-        let stride = match header[..8].try_into().unwrap() {
+        let version = header[..8].try_into().unwrap();
+        let stride = match version {
             TERRAIN_V1 => 3,
             TERRAIN_V2 => 5,
             TERRAIN_V3 => 6,
-            TERRAIN_V4 => 7,
+            TERRAIN_V4 | TERRAIN_V5 => 7,
             _ => 0,
         };
         if stride == 0 || !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&depth) {
@@ -479,6 +494,23 @@ impl Terrain {
                 "Invalid Rust terrain project header",
             ));
         }
+        let dimension = if version == TERRAIN_V5 {
+            let mut dimension = [0];
+            reader.read_exact(&mut dimension)?;
+            match dimension[0] {
+                0 => WorldDimension::Overworld,
+                1 => WorldDimension::Nether,
+                2 => WorldDimension::End,
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Unknown WPT dimension",
+                    ))
+                }
+            }
+        } else {
+            WorldDimension::Overworld
+        };
         let mut data = vec![0; (width * depth) as usize * stride];
         reader.read_exact(&mut data)?;
         if reader.read(&mut [0])? != 0
@@ -494,7 +526,7 @@ impl Terrain {
                 "Invalid Rust terrain project data",
             ));
         }
-        Ok(Self::from_cells(width, depth, |x, z| {
+        let mut terrain = Self::from_cells(width, depth, |x, z| {
             let offset = (z * width + x) as usize * stride;
             let cell = &data[offset..offset + stride];
             Cell {
@@ -504,7 +536,9 @@ impl Terrain {
                 biome: read_biome(cell).unwrap(),
                 woodland: read_woodland(cell),
             }
-        }))
+        });
+        terrain.dimension = dimension;
+        Ok(terrain)
     }
 
     pub fn save_project(&self, path: &Path) -> io::Result<()> {
@@ -549,10 +583,15 @@ impl Terrain {
     }
 
     fn project_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 7) as usize);
-        bytes.extend(TERRAIN_V4);
+        let tagged = self.dimension != WorldDimension::Overworld;
+        let mut bytes =
+            Vec::with_capacity(16 + usize::from(tagged) + (self.width * self.depth * 7) as usize);
+        bytes.extend(if tagged { TERRAIN_V5 } else { TERRAIN_V4 });
         bytes.extend(self.width.to_le_bytes());
         bytes.extend(self.depth.to_le_bytes());
+        if tagged {
+            bytes.push(self.dimension as u8);
+        }
         for cell in self.cells() {
             bytes.extend(cell.height.to_le_bytes());
             bytes.push(cell.material as u8);
@@ -843,6 +882,26 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_dimension_survives_reopen_resize_and_export_snapshot() {
+        let mut terrain = Terrain::from_fn(3, 5, |_, _| 74.0).unwrap();
+        let legacy = terrain.project_bytes();
+        assert_eq!(&legacy[..8], b"WPTILE04");
+        assert_eq!(
+            Terrain::read_project(legacy.as_slice()).unwrap().dimension,
+            WorldDimension::Overworld
+        );
+        terrain.dimension = WorldDimension::End;
+        assert!(terrain.resize((4, 5), (0, 0), 64.0));
+        let mut bytes = terrain.export_snapshot().project_bytes();
+        assert_eq!(&bytes[..8], b"WPTILE05");
+        let loaded = Terrain::read_project(bytes.as_slice()).unwrap();
+        assert_eq!(loaded.dimension, WorldDimension::End);
+        assert!(terrain.cells().eq(loaded.cells()));
+        bytes[16] = 3;
+        assert!(Terrain::read_project(bytes.as_slice()).is_err());
+    }
 
     #[test]
     fn shift_height_preserves_relief_layers_and_undo_and_rejects_overflow() {
