@@ -7,6 +7,7 @@ use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
 use map::{BrushSettings, Map, Tool};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
     Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, Terrain, MAX_HEIGHT,
@@ -24,6 +25,33 @@ const REDO_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 );
 const REDO_ALTERNATE: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::Y);
+
+fn import_java_project(path: &Path) -> Result<Terrain, String> {
+    let classpath = std::env::var_os("WORLDPAINTER_JAVA_CLASSPATH")
+        .filter(|value| !value.is_empty())
+        .ok_or("Set WORLDPAINTER_JAVA_CLASSPATH to the WorldPainter.jar built with the .world converter.")?;
+    let output = Command::new("java")
+        .arg("-Djava.awt.headless=true")
+        .arg("-cp")
+        .arg(classpath)
+        .arg("org.pepsoft.worldpainter.tools.ConvertWorldToWpt")
+        .arg(path)
+        .arg("-")
+        .output()
+        .map_err(|error| {
+            format!("Could not start Java. Install Java 17 or newer and check PATH. {error}")
+        })?;
+    if !output.status.success() {
+        let diagnostics = String::from_utf8_lossy(&output.stderr);
+        return Err(diagnostics
+            .lines()
+            .rev()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("The Java converter did not produce a terrain.")
+            .to_owned());
+    }
+    Terrain::read_project(output.stdout.as_slice()).map_err(|error| error.to_string())
+}
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -150,6 +178,7 @@ enum LeaveTerrain {
 enum WorldResult {
     Exported,
     Imported(Terrain),
+    ImportedWorld(Terrain),
 }
 
 struct NewTerrain {
@@ -601,12 +630,13 @@ impl Desktop {
         &mut self,
         ctx: &egui::Context,
         importing: bool,
+        status: &'static str,
         work: impl FnOnce() -> Result<WorldResult, String> + Send + 'static,
     ) {
         let (sender, receiver) = mpsc::channel();
         let context = ctx.clone();
         let job = std::thread::Builder::new()
-            .name("minecraft-io".to_owned())
+            .name("terrain-io".to_owned())
             .spawn(move || {
                 let _ = sender.send(work());
                 context.request_repaint();
@@ -615,14 +645,7 @@ impl Desktop {
             Ok(_) => {
                 self.importing = importing;
                 self.world_job = Some(receiver);
-                self.world_status = Some(
-                    if importing {
-                        "Importing Minecraft terrain…"
-                    } else {
-                        "Exporting Minecraft world…"
-                    }
-                    .to_owned(),
-                );
+                self.world_status = Some(status.to_owned());
                 self.file_action = None;
             }
             Err(error) => self.file_error = Some(error.to_string()),
@@ -642,13 +665,17 @@ impl Desktop {
                 self.map.replace_terrain(terrain);
                 status
             }
-            Ok(Err(error)) => format!(
-                "Minecraft {} failed. {error}",
-                if self.importing { "import" } else { "export" }
-            ),
-            Err(TryRecvError::Disconnected) => {
-                "Minecraft operation stopped unexpectedly.".to_owned()
+            Ok(Ok(WorldResult::ImportedWorld(terrain))) => {
+                let status = format!(
+                    "Imported WorldPainter surface ({} × {} blocks). Save as .wpt.",
+                    terrain.width(),
+                    terrain.depth()
+                );
+                self.map.replace_terrain(terrain);
+                status
             }
+            Ok(Err(error)) => format!("Terrain operation failed. {error}"),
+            Err(TryRecvError::Disconnected) => "Terrain operation stopped unexpectedly.".to_owned(),
             Err(TryRecvError::Empty) => return,
         };
         self.world_status = Some(status);
@@ -859,7 +886,7 @@ impl Desktop {
             FileAction::Open => (
                 "Open terrain",
                 "Replace terrain",
-                "Open a .wpt or .png. This replaces the current terrain and its edit history.",
+                "Open a .wpt, .png, or a trusted .world project. The Java bridge imports the Overworld surface.",
             ),
             FileAction::Save => (
                 "Save terrain",
@@ -928,20 +955,50 @@ impl Desktop {
                     match action {
                         FileAction::Export => {
                             let terrain = self.map.export_snapshot();
-                            self.start_world_job(ctx, false, move || {
-                                terrain
-                                    .export_minecraft(&path)
-                                    .map(|()| WorldResult::Exported)
-                                    .map_err(|error| error.to_string())
-                            });
+                            self.start_world_job(
+                                ctx,
+                                false,
+                                "Exporting Minecraft world…",
+                                move || {
+                                    terrain
+                                        .export_minecraft(&path)
+                                        .map(|()| WorldResult::Exported)
+                                        .map_err(|error| error.to_string())
+                                },
+                            );
                         }
                         FileAction::Import => {
                             let area = self.import_area;
-                            self.start_world_job(ctx, true, move || {
-                                Terrain::import_minecraft(&path, area)
-                                    .map(WorldResult::Imported)
-                                    .map_err(|error| error.to_string())
-                            });
+                            self.start_world_job(
+                                ctx,
+                                true,
+                                "Importing Minecraft terrain…",
+                                move || {
+                                    Terrain::import_minecraft(&path, area)
+                                        .map(WorldResult::Imported)
+                                        .map_err(|error| error.to_string())
+                                },
+                            );
+                        }
+                        FileAction::Open
+                            if path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("world")) =>
+                        {
+                            if self.world_job.is_some() {
+                                self.file_error = Some(
+                                    "Wait for the current terrain operation to finish.".to_owned(),
+                                );
+                            } else {
+                                self.start_world_job(
+                                    ctx,
+                                    true,
+                                    "Importing WorldPainter project…",
+                                    move || {
+                                        import_java_project(&path).map(WorldResult::ImportedWorld)
+                                    },
+                                );
+                            }
                         }
                         FileAction::Open | FileAction::Save => {
                             if matches!(action, FileAction::Save)

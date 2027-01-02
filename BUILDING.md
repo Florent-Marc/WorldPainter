@@ -113,7 +113,38 @@ from the right edge on hover. **Dock palette** brings it back. The layout
 and layer visibility are saved under the prototype's own application name.
 
 The prototype starts with locally generated terrain and runs separately
-from Swing. It does not import Java `.world` projects.
+from Swing.
+
+### Open a WorldPainter project in Rust
+
+Build the Java standalone JAR from this branch. With Java 17 or newer on
+PATH, set the classpath when launching the Rust editor.
+
+```sh
+WORLDPAINTER_JAVA_CLASSPATH="$PWD/WorldPainter/WPGUI/target/WorldPainter.jar" \
+  cargo run --locked --manifest-path native/desktop/Cargo.toml
+```
+
+Choose **Open…** and enter a trusted WorldPainter `.world` path. The Java
+bridge reads the project and imports its Overworld surface into the Rust
+editor. Save edits to a new `.wpt`. The source `.world` is read-only
+through this workflow.
+
+The bridge imports elevations, water, supported terrain materials and
+painted biomes. Tree layers become a single editable woodland density.
+Unsupported materials and biomes become **Automatic**. Roads, custom
+layers, objects, lava and other dimensions are omitted. The imported
+northwest corner becomes (0, 0). The selected area must be a complete
+rectangle without void columns, at most 2048 × 2048 blocks.
+
+Use the command line converter to extract a specific rectangle from a
+larger or irregular world. The four optional numbers are the starting X
+and Z tile coordinates, then width and depth in 128-block tiles.
+
+```sh
+java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
+  org.pepsoft.worldpainter.tools.ConvertWorldToWpt input.world output.wpt -2 0 4 3
+```
 
 ### Rust terrain editing
 

@@ -458,7 +458,10 @@ impl Terrain {
     }
 
     pub fn open_project(path: &Path) -> io::Result<Self> {
-        let mut reader = BufReader::new(File::open(path)?);
+        Self::read_project(BufReader::new(File::open(path)?))
+    }
+
+    pub fn read_project(mut reader: impl Read) -> io::Result<Self> {
         let mut header = [0; 16];
         reader.read_exact(&mut header)?;
         let width = u32::from_le_bytes(header[8..12].try_into().unwrap());
