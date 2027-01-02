@@ -62,6 +62,35 @@ pub struct BrushSettings {
     pub woodland: u8,
 }
 
+impl BrushSettings {
+    fn operation(self) -> Option<Brush> {
+        match self.tool {
+            Tool::Pan => None,
+            Tool::Raise => Some(Brush::Raise),
+            Tool::Lower => Some(Brush::Lower),
+            Tool::Smooth => Some(Brush::Smooth),
+            Tool::Flatten => Some(Brush::Flatten(self.target)),
+            Tool::Paint => Some(Brush::Paint(self.material)),
+            Tool::Water => Some(Brush::Water(self.water_level)),
+            Tool::Drain => Some(Brush::Drain),
+            Tool::Biome => Some(Brush::Biome(self.biome)),
+            Tool::Woodland => Some(Brush::Woodland(self.woodland)),
+        }
+    }
+
+    fn strength_for(self, brush: Brush) -> f32 {
+        match brush {
+            Brush::Raise | Brush::Lower => self.strength,
+            Brush::Smooth | Brush::Flatten(_) => self.blend as f32 / 100.0,
+            Brush::Paint(_)
+            | Brush::Water(_)
+            | Brush::Drain
+            | Brush::Biome(_)
+            | Brush::Woodland(_) => 1.0,
+        }
+    }
+}
+
 impl Default for BrushSettings {
     fn default() -> Self {
         Self {
@@ -355,6 +384,29 @@ impl Map {
             .collect()
     }
 
+    pub fn preview_global_brush(&self, settings: BrushSettings) -> u32 {
+        let Some(brush) = settings.operation() else {
+            return 0;
+        };
+        self.terrain
+            .preview_global_brush(settings.strength_for(brush), brush, settings.filter)
+    }
+
+    pub fn apply_global_brush(&mut self, settings: BrushSettings) -> u32 {
+        let Some(brush) = settings.operation() else {
+            return 0;
+        };
+        self.finish_stroke();
+        let changed =
+            self.terrain
+                .apply_global_brush(settings.strength_for(brush), brush, settings.filter);
+        if changed != 0 {
+            self.unsaved = true;
+            self.tiles.clear();
+        }
+        changed
+    }
+
     pub fn export_snapshot(&mut self) -> Terrain {
         self.finish_stroke();
         self.terrain.export_snapshot()
@@ -417,15 +469,7 @@ impl Map {
             self.last_dab = None;
             return;
         }
-        let strength = match brush {
-            Brush::Raise | Brush::Lower => settings.strength,
-            Brush::Smooth | Brush::Flatten(_) => settings.blend as f32 / 100.0,
-            Brush::Paint(_)
-            | Brush::Water(_)
-            | Brush::Drain
-            | Brush::Biome(_)
-            | Brush::Woodland(_) => 1.0,
-        };
+        let strength = settings.strength_for(brush);
         let start = self.last_dab.unwrap_or(point);
         let distance = (point - start).length();
         let spacing = (settings.radius as f32 / 3.0).max(1.0);
@@ -489,19 +533,7 @@ impl Map {
             }
         }
         let scale = self.camera.zoom * fit;
-        let operation = match brush.tool {
-            Tool::Pan => None,
-            Tool::Raise => Some(Brush::Raise),
-            Tool::Lower => Some(Brush::Lower),
-            Tool::Smooth => Some(Brush::Smooth),
-            Tool::Flatten => Some(Brush::Flatten(brush.target)),
-            Tool::Paint => Some(Brush::Paint(brush.material)),
-            Tool::Water => Some(Brush::Water(brush.water_level)),
-            Tool::Drain => Some(Brush::Drain),
-            Tool::Biome => Some(Brush::Biome(brush.biome)),
-            Tool::Woodland => Some(Brush::Woodland(brush.woodland)),
-        };
-        if let Some(operation) = operation {
+        if let Some(operation) = brush.operation() {
             if response.drag_started_by(egui::PointerButton::Primary) || response.clicked() {
                 self.terrain.begin_stroke();
                 self.last_dab = None;

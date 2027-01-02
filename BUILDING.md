@@ -225,6 +225,9 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   active filters must match. The material and biome filters use stored
   values, including **Automatic**. Slope uses the steepest angle to an
   adjacent column. Filters are evaluated before each dab.
+- With a brush active, use **Apply to map…** to see how many columns will
+  change in the active dimension. Confirm to apply one full-coverage pass
+  with the current filters and strength. Undo restores the pass in one step.
 - Use **Save…** and enter an absolute path for the first save.
   Once a `.wpt` is open or saved, **Save** (Ctrl+S or Command+S) updates that
   project. **Save As…** writes to another path and asks before replacing an

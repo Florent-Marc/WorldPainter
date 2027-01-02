@@ -899,13 +899,91 @@ impl Terrain {
         filter: BrushFilter,
     ) -> Option<Bounds> {
         self.stroke.as_ref()?;
-        if !x.is_finite()
-            || !z.is_finite()
-            || !strength.is_finite()
+        if !x.is_finite() || !z.is_finite() || !(1..=128).contains(&radius) {
+            return None;
+        }
+        let mut pending = Vec::new();
+        {
+            let effect = self.brush_effect(strength, brush, filter)?;
+            let r = radius as f32;
+            let x_min = ((x - r).floor() as i32).max(0);
+            let x_max = ((x + r).ceil() as i32).min(self.width as i32 - 1);
+            let z_min = ((z - r).floor() as i32).max(0);
+            let z_max = ((z + r).ceil() as i32).min(self.depth as i32 - 1);
+            // Collect the dab before writing any cells so smoothing reads one consistent neighbourhood.
+            for row in z_min..=z_max {
+                for column in x_min..=x_max {
+                    let falloff = tip.weight(x - (column as f32 + 0.5), z - (row as f32 + 0.5), r);
+                    if falloff <= 0.0 {
+                        continue;
+                    }
+                    let (x, z) = (column as u32, row as u32);
+                    if let Some((before, after)) = effect(x, z, falloff) {
+                        pending.push((x, z, before, after));
+                    }
+                }
+            }
+        }
+        let mut bounds = None;
+        for (x, z, before, after) in pending {
+            self.stroke
+                .as_mut()
+                .unwrap()
+                .entry((z * self.width + x) as usize)
+                .or_insert(before);
+            self.write_cell(x, z, after);
+            include(&mut bounds, x, z);
+        }
+        bounds
+    }
+
+    /// Count columns the operation would actually change at full brush coverage.
+    pub fn preview_global_brush(&self, strength: f32, brush: Brush, filter: BrushFilter) -> u32 {
+        let Some(effect) = self.brush_effect(strength, brush, filter) else {
+            return 0;
+        };
+        (0..self.depth)
+            .map(|z| {
+                (0..self.width)
+                    .filter(|&x| effect(x, z, 1.0).is_some())
+                    .count() as u32
+            })
+            .sum()
+    }
+
+    /// Apply a single full-coverage pass using the terrain before the edit for all samples.
+    pub fn apply_global_brush(&mut self, strength: f32, brush: Brush, filter: BrushFilter) -> u32 {
+        let (replacement, changed) = {
+            let Some(effect) = self.brush_effect(strength, brush, filter) else {
+                return 0;
+            };
+            let mut changed = 0;
+            let replacement = Self::from_cells(self.width, self.depth, |x, z| {
+                if let Some((_, after)) = effect(x, z, 1.0) {
+                    changed += 1;
+                    after
+                } else {
+                    self.cell(x, z)
+                }
+            });
+            (replacement, changed)
+        };
+        if changed != 0 {
+            self.record_grid_change(replacement);
+        }
+        changed
+    }
+
+    fn brush_effect(
+        &self,
+        strength: f32,
+        brush: Brush,
+        filter: BrushFilter,
+    ) -> Option<impl Fn(u32, u32, f32) -> Option<(Cell, Cell)> + '_> {
+        if !strength.is_finite()
             || strength <= 0.0
             || matches!(brush, Brush::Flatten(target) if !target.is_finite())
             || matches!(brush, Brush::Water(level) if !valid_water(level) || level == DRY)
-            || !(1..=128).contains(&radius)
         {
             return None;
         }
@@ -940,76 +1018,49 @@ impl Terrain {
         } else {
             None
         };
-        let r = radius as f32;
-        let x_min = ((x - r).floor() as i32).max(0);
-        let x_max = ((x + r).ceil() as i32).min(self.width as i32 - 1);
-        let z_min = ((z - r).floor() as i32).max(0);
-        let z_max = ((z + r).ceil() as i32).min(self.depth as i32 - 1);
-        // Collect the dab before writing any cells so smoothing reads one consistent neighbourhood.
-        let mut pending = Vec::new();
-        for row in z_min..=z_max {
-            for column in x_min..=x_max {
-                let falloff = tip.weight(x - (column as f32 + 0.5), z - (row as f32 + 0.5), r);
-                if falloff <= 0.0 {
-                    continue;
-                }
-                let (x, z) = (column as u32, row as u32);
-                let before = self.cell(x, z);
-                let height = decode(before.height);
-                let submerged = before.water != DRY && f32::from(before.water) > height;
-                if altitude
+        Some(move |x, z, falloff| {
+            let before = self.cell(x, z);
+            let height = decode(before.height);
+            let submerged = before.water != DRY && f32::from(before.water) > height;
+            if altitude
+                .as_ref()
+                .is_some_and(|range| !range.contains(&before.height))
+                || filter
+                    .material
+                    .is_some_and(|material| material != before.material)
+                || filter.biome.is_some_and(|biome| biome != before.biome)
+                || woodland
                     .as_ref()
-                    .is_some_and(|range| !range.contains(&before.height))
-                    || filter
-                        .material
-                        .is_some_and(|material| material != before.material)
-                    || filter.biome.is_some_and(|biome| biome != before.biome)
-                    || woodland
-                        .as_ref()
-                        .is_some_and(|range| !range.contains(&before.woodland))
-                    || (filter.water == WaterFilter::Dry && submerged)
-                    || (filter.water == WaterFilter::Submerged && !submerged)
-                    || slope
-                        .as_ref()
-                        .is_some_and(|range| !range.contains(&self.steepest_gradient(x, z, height)))
-                {
-                    continue;
-                }
-                let mut after = before;
-                let mix = strength.min(1.0) * falloff;
-                match brush {
-                    Brush::Raise => after.height = encode(height + falloff * strength),
-                    Brush::Lower => after.height = encode(height - falloff * strength),
-                    Brush::Smooth => {
-                        after.height = encode(height + (self.average(x, z) - height) * mix)
-                    }
-                    Brush::Flatten(target) => {
-                        after.height =
-                            encode(height + (target.clamp(MIN_HEIGHT, MAX_HEIGHT) - height) * mix)
-                    }
-                    Brush::Paint(material) => after.material = material,
-                    Brush::Water(level) if f32::from(level) > height => after.water = level,
-                    Brush::Water(_) => {}
-                    Brush::Drain => after.water = DRY,
-                    Brush::Biome(biome) => after.biome = biome,
-                    Brush::Woodland(density) => after.woodland = density.min(100),
-                }
-                if before != after {
-                    pending.push((x, z, before, after));
-                }
+                    .is_some_and(|range| !range.contains(&before.woodland))
+                || (filter.water == WaterFilter::Dry && submerged)
+                || (filter.water == WaterFilter::Submerged && !submerged)
+                || slope
+                    .as_ref()
+                    .is_some_and(|range| !range.contains(&self.steepest_gradient(x, z, height)))
+            {
+                return None;
             }
-        }
-        let mut bounds = None;
-        for (x, z, before, after) in pending {
-            self.stroke
-                .as_mut()
-                .unwrap()
-                .entry((z * self.width + x) as usize)
-                .or_insert(before);
-            self.write_cell(x, z, after);
-            include(&mut bounds, x, z);
-        }
-        bounds
+            let mut after = before;
+            let mix = strength.min(1.0) * falloff;
+            match brush {
+                Brush::Raise => after.height = encode(height + falloff * strength),
+                Brush::Lower => after.height = encode(height - falloff * strength),
+                Brush::Smooth => {
+                    after.height = encode(height + (self.average(x, z) - height) * mix)
+                }
+                Brush::Flatten(target) => {
+                    after.height =
+                        encode(height + (target.clamp(MIN_HEIGHT, MAX_HEIGHT) - height) * mix)
+                }
+                Brush::Paint(material) => after.material = material,
+                Brush::Water(level) if f32::from(level) > height => after.water = level,
+                Brush::Water(_) => {}
+                Brush::Drain => after.water = DRY,
+                Brush::Biome(biome) => after.biome = biome,
+                Brush::Woodland(density) => after.woodland = density.min(100),
+            }
+            (before != after).then_some((before, after))
+        })
     }
 
     fn steepest_gradient(&self, x: u32, z: u32, height: f32) -> f32 {
@@ -1220,6 +1271,39 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_brush_preview_counts_changes_and_undo_restores_the_whole_pass() {
+        let mut terrain =
+            Terrain::from_fn(130, 3, |x, _| if x < 128 { 60.0 } else { 80.0 }).unwrap();
+        let filter = BrushFilter {
+            altitude: Some((60, 60)),
+            ..BrushFilter::default()
+        };
+        let brush = Brush::Paint(Material::Sand);
+        let before = terrain.cells().collect::<Vec<_>>();
+        assert_eq!(terrain.preview_global_brush(1.0, brush, filter), 384);
+        assert!(terrain.cells().eq(before.iter().copied()));
+        assert_eq!(terrain.apply_global_brush(1.0, brush, filter), 384);
+        assert_eq!(terrain.material(127, 2), Some(Material::Sand));
+        assert_eq!(terrain.material(128, 2), Some(Material::Automatic));
+        assert_eq!(terrain.preview_global_brush(1.0, brush, filter), 0);
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(before));
+        assert!(terrain.redo().is_some());
+    }
+
+    #[test]
+    fn global_smoothing_uses_the_same_original_neighborhood_for_every_column() {
+        let mut terrain = Terrain::from_fn(3, 1, |x, _| if x == 0 { 90.0 } else { 0.0 }).unwrap();
+        assert_eq!(
+            terrain.apply_global_brush(1.0, Brush::Smooth, BrushFilter::default()),
+            2
+        );
+        for (x, expected) in [(0, 45.0), (1, 30.0), (2, 0.0)] {
+            assert!((terrain.height(x, 0).unwrap() - expected).abs() < 0.01);
+        }
+    }
 
     #[test]
     fn brush_filters_by_stored_material_biome_and_woodland_before_painting() {

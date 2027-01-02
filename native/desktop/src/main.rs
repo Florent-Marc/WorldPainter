@@ -381,6 +381,7 @@ struct Desktop {
     resize_terrain: Option<ResizeTerrain>,
     scale_terrain: Option<ScaleTerrain>,
     merge_terrain: Option<MergeTerrain>,
+    global_brush_preview: Option<u32>,
     height_shift: Option<HeightShift>,
     file_path: String,
     file_error: Option<String>,
@@ -419,6 +420,7 @@ impl Desktop {
             resize_terrain: None,
             scale_terrain: None,
             merge_terrain: None,
+            global_brush_preview: None,
             height_shift: None,
             file_path: String::new(),
             file_error: None,
@@ -501,6 +503,7 @@ impl Desktop {
             || self.resize_terrain.is_some()
             || self.scale_terrain.is_some()
             || self.merge_terrain.is_some()
+            || self.global_brush_preview.is_some()
             || self.height_shift.is_some()
             || self.leave_terrain.is_some()
     }
@@ -725,6 +728,10 @@ impl Desktop {
                     .range(1..=128)
                     .prefix("Radius "),
             );
+            if ui.button("Apply to map…").clicked() {
+                self.file_action = None;
+                self.global_brush_preview = Some(self.map.preview_global_brush(self.brush));
+            }
             let filter = &mut self.brush.filter;
             let filtered = filter.is_active();
             ui.menu_button(
@@ -1104,6 +1111,42 @@ impl Desktop {
             }
         } else if response.should_close() {
             self.height_shift = None;
+        }
+    }
+
+    fn global_brush_dialog(&mut self, ctx: &egui::Context) {
+        let Some(columns) = self.global_brush_preview else {
+            return;
+        };
+        let response = egui::Modal::new(egui::Id::new("apply-global-brush")).show(ctx, |ui| {
+            ui.heading("Apply tool to map");
+            ui.label(format!(
+                "{columns} columns will change in the active dimension."
+            ));
+            ui.label(
+                "The current filters and strength apply at full coverage. Undo restores one pass.",
+            );
+            ui.horizontal(|ui| {
+                let apply = ui
+                    .add_enabled(columns != 0, egui::Button::new("Apply to map"))
+                    .clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                apply
+            })
+            .inner
+        });
+        if response.inner {
+            let changed = self.map.apply_global_brush(self.brush);
+            self.world_status = Some(format!("Changed {changed} columns."));
+            self.global_brush_preview = None;
+        } else if response.response.should_close()
+            || (response.is_top_modal
+                && ctx
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+        {
+            self.global_brush_preview = None;
         }
     }
 
@@ -1780,6 +1823,7 @@ impl eframe::App for Desktop {
         self.resize_terrain_dialog(ctx);
         self.scale_terrain_dialog(ctx);
         self.merge_terrain_dialog(ctx);
+        self.global_brush_dialog(ctx);
         self.height_shift_dialog(ctx);
         self.unsaved_changes_dialog(ctx);
     }
