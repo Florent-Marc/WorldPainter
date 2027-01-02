@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
-    Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, MergeFields, MirrorAxis,
-    Rotation, Terrain, WaterFilter, WorldDimension, MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
+    Biome, Bounds, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, MergeFields,
+    MirrorAxis, Rotation, Terrain, WaterFilter, WorldDimension, MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT,
+    TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -371,6 +372,12 @@ struct MergeTerrain {
     error: Option<String>,
 }
 
+struct BrushAreaPreview {
+    rectangle: bool,
+    region: Bounds,
+    count: Option<u32>,
+}
+
 struct Desktop {
     settings: Settings,
     map: Map,
@@ -381,7 +388,7 @@ struct Desktop {
     resize_terrain: Option<ResizeTerrain>,
     scale_terrain: Option<ScaleTerrain>,
     merge_terrain: Option<MergeTerrain>,
-    global_brush_preview: Option<u32>,
+    global_brush_preview: Option<BrushAreaPreview>,
     height_shift: Option<HeightShift>,
     file_path: String,
     file_error: Option<String>,
@@ -730,7 +737,17 @@ impl Desktop {
             );
             if ui.button("Apply to map…").clicked() {
                 self.file_action = None;
-                self.global_brush_preview = Some(self.map.preview_global_brush(self.brush));
+                let (width, depth) = self.map.dimensions();
+                self.global_brush_preview = Some(BrushAreaPreview {
+                    rectangle: false,
+                    region: Bounds {
+                        min_x: 0,
+                        min_z: 0,
+                        max_x: width - 1,
+                        max_z: depth - 1,
+                    },
+                    count: Some(self.map.preview_brush_area(self.brush, None)),
+                });
             }
             let filter = &mut self.brush.filter;
             let filtered = filter.is_active();
@@ -1115,20 +1132,61 @@ impl Desktop {
     }
 
     fn global_brush_dialog(&mut self, ctx: &egui::Context) {
-        let Some(columns) = self.global_brush_preview else {
+        let Some(preview) = &mut self.global_brush_preview else {
             return;
         };
+        let (width, depth) = self.map.dimensions();
         let response = egui::Modal::new(egui::Id::new("apply-global-brush")).show(ctx, |ui| {
             ui.heading("Apply tool to map");
-            ui.label(format!(
-                "{columns} columns will change in the active dimension."
-            ));
+            if ui
+                .checkbox(&mut preview.rectangle, "Limit to a rectangle")
+                .changed()
+            {
+                preview.count = None;
+            }
+            if preview.rectangle {
+                let area = &mut preview.region;
+                egui::Grid::new("regional-brush-fields").show(ui, |ui| {
+                    let mut changed = false;
+                    ui.label("X from");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut area.min_x).range(0..=area.max_x))
+                        .changed();
+                    ui.label("to");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut area.max_x).range(area.min_x..=width - 1))
+                        .changed();
+                    ui.end_row();
+                    ui.label("Z from");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut area.min_z).range(0..=area.max_z))
+                        .changed();
+                    ui.label("to");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut area.max_z).range(area.min_z..=depth - 1))
+                        .changed();
+                    ui.end_row();
+                    if changed {
+                        preview.count = None;
+                    }
+                });
+            }
+            let region = preview.rectangle.then_some(preview.region);
+            if preview.count.is_none() && ui.button("Preview changes").clicked() {
+                preview.count = Some(self.map.preview_brush_area(self.brush, region));
+            }
+            if let Some(columns) = preview.count {
+                ui.label(format!("{columns} columns will change."));
+            }
             ui.label(
                 "The current filters and strength apply at full coverage. Undo restores one pass.",
             );
             ui.horizontal(|ui| {
                 let apply = ui
-                    .add_enabled(columns != 0, egui::Button::new("Apply to map"))
+                    .add_enabled(
+                        preview.count.is_some_and(|count| count != 0),
+                        egui::Button::new("Apply"),
+                    )
                     .clicked();
                 if ui.button("Cancel").clicked() {
                     ui.close();
@@ -1138,7 +1196,8 @@ impl Desktop {
             .inner
         });
         if response.inner {
-            let changed = self.map.apply_global_brush(self.brush);
+            let region = preview.rectangle.then_some(preview.region);
+            let changed = self.map.apply_brush_area(self.brush, region);
             self.world_status = Some(format!("Changed {changed} columns."));
             self.global_brush_preview = None;
         } else if response.response.should_close()

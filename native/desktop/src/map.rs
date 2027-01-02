@@ -384,25 +384,44 @@ impl Map {
             .collect()
     }
 
-    pub fn preview_global_brush(&self, settings: BrushSettings) -> u32 {
+    pub fn preview_brush_area(&self, settings: BrushSettings, area: Option<Bounds>) -> u32 {
         let Some(brush) = settings.operation() else {
             return 0;
         };
-        self.terrain
-            .preview_global_brush(settings.strength_for(brush), brush, settings.filter)
+        let strength = settings.strength_for(brush);
+        match area {
+            Some(region) => {
+                self.terrain
+                    .preview_region_brush(strength, brush, settings.filter, region)
+            }
+            None => self
+                .terrain
+                .preview_global_brush(strength, brush, settings.filter),
+        }
     }
 
-    pub fn apply_global_brush(&mut self, settings: BrushSettings) -> u32 {
+    pub fn apply_brush_area(&mut self, settings: BrushSettings, area: Option<Bounds>) -> u32 {
         let Some(brush) = settings.operation() else {
             return 0;
         };
         self.finish_stroke();
-        let changed =
-            self.terrain
-                .apply_global_brush(settings.strength_for(brush), brush, settings.filter);
+        let strength = settings.strength_for(brush);
+        let changed = match area {
+            Some(region) => {
+                self.terrain
+                    .apply_region_brush(strength, brush, settings.filter, region)
+            }
+            None => self
+                .terrain
+                .apply_global_brush(strength, brush, settings.filter),
+        };
         if changed != 0 {
             self.unsaved = true;
-            self.tiles.clear();
+            if let Some(region) = area {
+                self.invalidate(region);
+            } else {
+                self.tiles.clear();
+            }
         }
         changed
     }

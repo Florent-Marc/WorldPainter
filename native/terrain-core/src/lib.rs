@@ -939,16 +939,79 @@ impl Terrain {
 
     /// Count columns the operation would actually change at full brush coverage.
     pub fn preview_global_brush(&self, strength: f32, brush: Brush, filter: BrushFilter) -> u32 {
+        self.preview_region_brush(strength, brush, filter, self.full_bounds())
+    }
+
+    /// Count changed columns inside an inclusive rectangle, clipped to the terrain.
+    pub fn preview_region_brush(
+        &self,
+        strength: f32,
+        brush: Brush,
+        filter: BrushFilter,
+        region: Bounds,
+    ) -> u32 {
         let Some(effect) = self.brush_effect(strength, brush, filter) else {
             return 0;
         };
-        (0..self.depth)
+        (region.min_z..=region.max_z.min(self.depth - 1))
             .map(|z| {
-                (0..self.width)
+                (region.min_x..=region.max_x.min(self.width - 1))
                     .filter(|&x| effect(x, z, 1.0).is_some())
                     .count() as u32
             })
             .sum()
+    }
+
+    /// Apply one pass inside an inclusive rectangle and keep the rest of the terrain.
+    pub fn apply_region_brush(
+        &mut self,
+        strength: f32,
+        brush: Brush,
+        filter: BrushFilter,
+        region: Bounds,
+    ) -> u32 {
+        let max_x = region.max_x.min(self.width - 1);
+        let max_z = region.max_z.min(self.depth - 1);
+        if region.min_x == 0
+            && region.min_z == 0
+            && max_x == self.width - 1
+            && max_z == self.depth - 1
+        {
+            return self.apply_global_brush(strength, brush, filter);
+        }
+        let mut changes = Vec::new();
+        {
+            let Some(effect) = self.brush_effect(strength, brush, filter) else {
+                return 0;
+            };
+            for z in region.min_z..=max_z {
+                for x in region.min_x..=max_x {
+                    if let Some((before, after)) = effect(x, z, 1.0) {
+                        changes.push(Change {
+                            index: (z * self.width + x) as usize,
+                            before,
+                            after,
+                        });
+                    }
+                }
+            }
+        }
+        let count = changes.len() as u32;
+        if count != 0 {
+            self.finish_stroke();
+            self.apply(&changes, true);
+            self.record(HistoryEntry::Columns(changes));
+        }
+        count
+    }
+
+    fn full_bounds(&self) -> Bounds {
+        Bounds {
+            min_x: 0,
+            min_z: 0,
+            max_x: self.width - 1,
+            max_z: self.depth - 1,
+        }
     }
 
     /// Apply a single full-coverage pass using the terrain before the edit for all samples.
@@ -1271,6 +1334,38 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn regional_brush_clips_edges_and_restricts_filter_preview_and_undo() {
+        let mut terrain =
+            Terrain::from_fn(130, 3, |x, _| if x == 128 { 80.0 } else { 60.0 }).unwrap();
+        let filter = BrushFilter {
+            altitude: Some((60, 60)),
+            ..BrushFilter::default()
+        };
+        let region = Bounds {
+            min_x: 127,
+            min_z: 1,
+            max_x: 500,
+            max_z: 500,
+        };
+        let brush = Brush::Paint(Material::Sand);
+        let before = terrain.cells().collect::<Vec<_>>();
+        assert_eq!(terrain.preview_region_brush(1.0, brush, filter, region), 4);
+        assert_eq!(terrain.apply_region_brush(1.0, brush, filter, region), 4);
+        assert_eq!(terrain.material(127, 0), Some(Material::Automatic));
+        assert_eq!(terrain.material(126, 1), Some(Material::Automatic));
+        assert_eq!(terrain.material(128, 1), Some(Material::Automatic));
+        assert_eq!(terrain.material(129, 2), Some(Material::Sand));
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(before));
+        let outside = Bounds {
+            min_x: 500,
+            ..region
+        };
+        assert_eq!(terrain.apply_region_brush(1.0, brush, filter, outside), 0);
+        assert!(terrain.can_redo());
+    }
 
     #[test]
     fn global_brush_preview_counts_changes_and_undo_restores_the_whole_pass() {
