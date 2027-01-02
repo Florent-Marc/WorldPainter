@@ -12,7 +12,7 @@ pub fn open(path: &Path) -> io::Result<Vec<Terrain>> {
     read(BufReader::new(File::open(path)?))
 }
 
-fn read(mut reader: impl Read) -> io::Result<Vec<Terrain>> {
+pub fn read(mut reader: impl Read) -> io::Result<Vec<Terrain>> {
     let mut magic = [0; 8];
     reader.read_exact(&mut magic)?;
     if magic != MAGIC {

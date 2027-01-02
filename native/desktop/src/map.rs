@@ -146,8 +146,8 @@ impl Map {
         if project {
             let mut terrains = worldpainter_terrain_core::world_project::open(path)
                 .map_err(|error| error.to_string())?;
-            self.replace_terrain(terrains.remove(0));
-            self.other_terrains = terrains;
+            let active = terrains.remove(0);
+            self.replace_dimensions(active, terrains);
         } else {
             let terrain = Terrain::open_png(path).map_err(|error| error.to_string())?;
             self.replace_terrain(terrain);
@@ -155,6 +155,11 @@ impl Map {
         self.project_path = project.then(|| path.to_owned());
         self.unsaved = false;
         Ok(())
+    }
+
+    pub fn replace_dimensions(&mut self, active: Terrain, others: Vec<Terrain>) {
+        self.replace_terrain(active);
+        self.other_terrains = others;
     }
 
     pub fn replace_terrain(&mut self, terrain: Terrain) {

@@ -4,6 +4,7 @@ import org.pepsoft.worldpainter.AbstractTool;
 import org.pepsoft.worldpainter.Dimension;
 import org.pepsoft.worldpainter.Tile;
 import org.pepsoft.worldpainter.WorldIO;
+import org.pepsoft.worldpainter.World2;
 import org.pepsoft.worldpainter.layers.Biome;
 import org.pepsoft.worldpainter.layers.DeciduousForest;
 import org.pepsoft.worldpainter.layers.FloodWithLava;
@@ -20,6 +21,8 @@ import java.io.PrintStream;
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
@@ -44,32 +47,40 @@ public final class ConvertWorldToWpt extends AbstractTool {
             if ((positionalCount != 2) && (positionalCount != 6)) {
                 throw new IllegalArgumentException(
                         "Usage: ConvertWorldToWpt input.world output.wpt|- [tileX tileZ tilesWide tilesDeep]"
-                                + " [--dimension=overworld|nether|end]");
+                                + " [--dimension=overworld|nether|end|all]");
             }
             final String dimensionName = hasDimension
                     ? args[args.length - 1].substring("--dimension=".length())
                     : "overworld";
-            final Dimension.Anchor anchor = switch (dimensionName) {
-                case "overworld" -> NORMAL_DETAIL;
-                case "nether" -> NETHER_DETAIL;
-                case "end" -> END_DETAIL;
-                default -> throw new IllegalArgumentException("Unknown dimension: " + dimensionName);
-            };
+            if ("all".equals(dimensionName) && positionalCount != 2) {
+                throw new IllegalArgumentException("Select one dimension to import a tile rectangle.");
+            }
             initialisePlatform();
             final WorldIO reader = new WorldIO();
             try (InputStream input = Files.newInputStream(Path.of(args[0]))) {
                 reader.load(input);
             }
-            final Dimension dimension = reader.getWorld().getDimension(anchor);
-            if (dimension == null) {
-                throw new IllegalArgumentException("The project has no detail dimension for " + dimensionName + ".");
+            final World2 world = reader.getWorld();
+            final byte[] data;
+            if ("all".equals(dimensionName)) {
+                data = convertAll(world);
+            } else {
+                final Dimension.Anchor anchor = switch (dimensionName) {
+                    case "overworld" -> NORMAL_DETAIL;
+                    case "nether" -> NETHER_DETAIL;
+                    case "end" -> END_DETAIL;
+                    default -> throw new IllegalArgumentException("Unknown dimension: " + dimensionName);
+                };
+                final Dimension dimension = world.getDimension(anchor);
+                if (dimension == null) {
+                    throw new IllegalArgumentException("The project has no detail dimension for " + dimensionName + ".");
+                }
+                final TileArea area = positionalCount == 6
+                        ? new TileArea(Integer.parseInt(args[2]), Integer.parseInt(args[3]),
+                                Integer.parseInt(args[4]), Integer.parseInt(args[5]))
+                        : TileArea.covering(dimension.getTileCoords());
+                data = convert(dimension, area, dimensionId(anchor));
             }
-            final TileArea area = positionalCount == 6
-                    ? new TileArea(Integer.parseInt(args[2]), Integer.parseInt(args[3]),
-                            Integer.parseInt(args[4]), Integer.parseInt(args[5]))
-                    : TileArea.covering(dimension.getTileCoords());
-            final byte dimensionId = (byte) (anchor.equals(NETHER_DETAIL) ? 1 : anchor.equals(END_DETAIL) ? 2 : 0);
-            final byte[] data = convert(dimension, area, dimensionId);
             if ("-".equals(args[1])) {
                 output.write(data);
                 output.flush();
@@ -83,6 +94,39 @@ public final class ConvertWorldToWpt extends AbstractTool {
             System.err.println("Conversion failed: " + e);
             System.exit(1);
         }
+    }
+
+    private static byte dimensionId(Dimension.Anchor anchor) {
+        return (byte) (anchor.equals(NETHER_DETAIL) ? 1 : anchor.equals(END_DETAIL) ? 2 : 0);
+    }
+
+    private static byte[] convertAll(World2 world) {
+        final List<byte[]> entries = new ArrayList<>(3);
+        for (Dimension.Anchor anchor : List.of(NORMAL_DETAIL, NETHER_DETAIL, END_DETAIL)) {
+            final Dimension dimension = world.getDimension(anchor);
+            if (dimension == null) {
+                continue;
+            }
+            try {
+                entries.add(convert(dimension, TileArea.covering(dimension.getTileCoords()), dimensionId(anchor)));
+            } catch (IllegalArgumentException | ArithmeticException e) {
+                throw new IllegalArgumentException(anchor.getDefaultName() + ": " + e.getMessage(), e);
+            }
+        }
+        if (entries.isEmpty()) {
+            throw new IllegalArgumentException("The project has no supported detail dimensions.");
+        }
+        if (entries.size() == 1) {
+            return entries.get(0);
+        }
+        final int length = 9 + entries.stream().mapToInt(entry -> 4 + entry.length).sum();
+        final ByteBuffer output = ByteBuffer.allocate(length).order(LITTLE_ENDIAN);
+        output.put(new byte[] {'W', 'P', 'M', 'U', 'L', 'T', '0', '1'});
+        output.put((byte) entries.size());
+        for (byte[] entry : entries) {
+            output.putInt(entry.length).put(entry);
+        }
+        return output.array();
     }
 
     private static byte[] convert(Dimension dimension, TileArea area, byte dimensionId) {

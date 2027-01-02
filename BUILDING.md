@@ -126,7 +126,7 @@ active one. Previously saved single-dimension projects still open.
 Multi-dimension projects require this version of the Rust editor.
 PNG and Minecraft exports use the active terrain. Java `.world` exports
 can include all project dimensions. The
-Java bridge still imports one dimension at a time into a new Rust project.
+Java bridge can also import the available dimensions into a new Rust project.
 
 ### Open a WorldPainter project in Rust
 
@@ -140,8 +140,10 @@ WORLDPAINTER_JAVA_CLASSPATH="$PWD/WorldPainter/WPGUI/target/WorldPainter.jar" \
 
 Choose **Open…** and enter a trusted WorldPainter `.world` path. The Java
 bridge reads the project and imports the surface of the selected dimension
-(**Overworld**, **Nether**, or **End**). Each import becomes a single Rust
-terrain. Save edits to a new `.wpt`. The source `.world` is read-only
+(**Overworld**, **Nether**, or **End**). Enable **Import all available
+dimensions** to import every supported surface into one Rust project.
+Each included dimension must form a complete rectangle within the size
+limit. Save edits to a new `.wpt`. The source `.world` is read-only
 through this workflow.
 
 The bridge imports elevations, water, supported terrain materials and
@@ -159,6 +161,8 @@ imported.
 
 The command line converter accepts the same four tile values. Append
 `--dimension=nether` or `--dimension=end` to select another dimension.
+Use `--dimension=all` without tile coordinates to import every available
+detail dimension.
 
 ```sh
 java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \

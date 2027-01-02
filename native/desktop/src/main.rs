@@ -69,9 +69,9 @@ fn dimension_selector(ui: &mut egui::Ui, id: &str, selected: &mut WorldDimension
 
 fn import_java_project(
     path: &Path,
-    dimension: WorldDimension,
+    dimension: Option<WorldDimension>,
     area: Option<WorldTileArea>,
-) -> Result<Terrain, String> {
+) -> Result<Vec<Terrain>, String> {
     let mut command = java_converter("org.pepsoft.worldpainter.tools.ConvertWorldToWpt")?;
     command.arg(path).arg("-");
     if let Some(area) = area {
@@ -82,14 +82,31 @@ fn import_java_project(
             area.depth.to_string(),
         ]);
     }
-    if dimension != WorldDimension::Overworld {
-        command.arg(dimension_argument(dimension));
+    match dimension {
+        None => {
+            command.arg("--dimension=all");
+        }
+        Some(WorldDimension::Overworld) => {}
+        Some(dimension) => {
+            command.arg(dimension_argument(dimension));
+        }
     }
     let output = command.output().map_err(|error| {
         format!("Could not start Java. Install Java 17 or newer and check PATH. {error}")
     })?;
     let output = check_converter_output(output)?;
-    Terrain::read_project(output.stdout.as_slice()).map_err(|error| error.to_string())
+    let mut terrains = worldpainter_terrain_core::world_project::read(output.stdout.as_slice())
+        .map_err(|error| error.to_string())?;
+    if let Some(dimension) = dimension {
+        if terrains.len() != 1 {
+            return Err(
+                "The Java converter returned multiple dimensions for a single-dimension import."
+                    .to_owned(),
+            );
+        }
+        terrains[0].dimension = dimension;
+    }
+    Ok(terrains)
 }
 
 fn export_java_project(
@@ -278,7 +295,7 @@ enum WorldResult {
     Exported,
     ExportedWorld,
     Imported(Terrain),
-    ImportedWorld(WorldDimension, Result<Terrain, String>),
+    ImportedWorld(Result<Vec<Terrain>, String>),
 }
 
 struct NewTerrain {
@@ -358,6 +375,7 @@ struct Desktop {
     export_world_dimension: WorldDimension,
     export_all_dimensions: bool,
     world_crop: bool,
+    import_all_dimensions: bool,
     world_area: WorldTileArea,
     importing: bool,
 }
@@ -398,6 +416,7 @@ impl Desktop {
             export_world_dimension: WorldDimension::default(),
             export_all_dimensions: false,
             world_crop: false,
+            import_all_dimensions: false,
             world_area: WorldTileArea {
                 x: 0,
                 z: 0,
@@ -486,6 +505,7 @@ impl Desktop {
                 self.file_path.clear();
                 self.world_dimension = WorldDimension::default();
                 self.world_crop = false;
+                self.import_all_dimensions = false;
             }
             LeaveTerrain::Close => {
                 self.close_confirmed = true;
@@ -796,18 +816,25 @@ impl Desktop {
                 self.map.replace_terrain(terrain);
                 status
             }
-            Ok(Ok(WorldResult::ImportedWorld(dimension, Ok(mut terrain)))) => {
-                let status = format!(
-                    "Imported WorldPainter {} surface ({} × {} blocks). Save as .wpt.",
-                    dimension_label(dimension),
-                    terrain.width(),
-                    terrain.depth()
-                );
-                terrain.dimension = dimension;
-                self.map.replace_terrain(terrain);
+            Ok(Ok(WorldResult::ImportedWorld(Ok(mut terrains)))) => {
+                let active = terrains.remove(0);
+                let status = if terrains.is_empty() {
+                    format!(
+                        "Imported WorldPainter {} surface ({} × {} blocks). Save as .wpt.",
+                        dimension_label(active.dimension),
+                        active.width(),
+                        active.depth()
+                    )
+                } else {
+                    format!(
+                        "Imported {} WorldPainter dimensions. Save as .wpt.",
+                        1 + terrains.len()
+                    )
+                };
+                self.map.replace_dimensions(active, terrains);
                 status
             }
-            Ok(Ok(WorldResult::ImportedWorld(_, Err(error)))) => {
+            Ok(Ok(WorldResult::ImportedWorld(Err(error)))) => {
                 self.file_error = Some(error);
                 self.file_action = Some(FileAction::Open);
                 "WorldPainter import failed.".to_owned()
@@ -1024,7 +1051,7 @@ impl Desktop {
             FileAction::Open => (
                 "Open terrain",
                 "Replace terrain",
-                "Open a .wpt, .png, or a trusted .world project. The Java bridge imports one dimension’s surface.",
+                "Open a .wpt, .png, or a trusted .world project. The Java bridge imports WorldPainter terrain.",
             ),
             FileAction::Save => (
                 "Save terrain",
@@ -1084,35 +1111,45 @@ impl Desktop {
                     }
                 }
                 if world_project {
-                    dimension_selector(ui, "world-import-dimension", &mut self.world_dimension);
                     ui.checkbox(
-                        &mut self.world_crop,
-                        "Import a rectangle of WorldPainter tiles",
+                        &mut self.import_all_dimensions,
+                        "Import all available dimensions",
                     );
-                    if self.world_crop {
-                        egui::Grid::new("world-import-area").show(ui, |ui| {
-                            for (label, value) in [
-                                ("First tile X", &mut self.world_area.x),
-                                ("First tile Z", &mut self.world_area.z),
-                            ] {
-                                ui.label(label);
-                                ui.add(egui::DragValue::new(value));
-                                ui.end_row();
-                            }
-                            for (label, value) in [
-                                ("Width (tiles)", &mut self.world_area.width),
-                                ("Depth (tiles)", &mut self.world_area.depth),
-                            ] {
-                                ui.label(label);
-                                ui.add(egui::DragValue::new(value).range(1..=MAX_SIDE / TILE_SIZE));
-                                ui.end_row();
-                            }
-                        });
-                        ui.label(format!(
-                            "{} × {} blocks. Every selected tile must exist.",
-                            self.world_area.width * TILE_SIZE,
-                            self.world_area.depth * TILE_SIZE
-                        ));
+                    if self.import_all_dimensions {
+                        ui.label("Each dimension must fit in a complete tile rectangle.");
+                    } else {
+                        dimension_selector(ui, "world-import-dimension", &mut self.world_dimension);
+                        ui.checkbox(
+                            &mut self.world_crop,
+                            "Import a rectangle of WorldPainter tiles",
+                        );
+                        if self.world_crop {
+                            egui::Grid::new("world-import-area").show(ui, |ui| {
+                                for (label, value) in [
+                                    ("First tile X", &mut self.world_area.x),
+                                    ("First tile Z", &mut self.world_area.z),
+                                ] {
+                                    ui.label(label);
+                                    ui.add(egui::DragValue::new(value));
+                                    ui.end_row();
+                                }
+                                for (label, value) in [
+                                    ("Width (tiles)", &mut self.world_area.width),
+                                    ("Depth (tiles)", &mut self.world_area.depth),
+                                ] {
+                                    ui.label(label);
+                                    ui.add(
+                                        egui::DragValue::new(value).range(1..=MAX_SIDE / TILE_SIZE),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                            ui.label(format!(
+                                "{} × {} blocks. Every selected tile must exist.",
+                                self.world_area.width * TILE_SIZE,
+                                self.world_area.depth * TILE_SIZE
+                            ));
+                        }
                     }
                 }
                 if matches!(action, FileAction::Import) {
@@ -1210,17 +1247,18 @@ impl Desktop {
                                     "Wait for the current terrain operation to finish.".to_owned(),
                                 );
                             } else {
-                                let dimension = self.world_dimension;
-                                let area = self.world_crop.then_some(self.world_area);
+                                let dimension =
+                                    (!self.import_all_dimensions).then_some(self.world_dimension);
+                                let area = (dimension.is_some() && self.world_crop)
+                                    .then_some(self.world_area);
                                 self.start_world_job(
                                     ctx,
                                     true,
                                     "Importing WorldPainter project…",
                                     move || {
-                                        Ok(WorldResult::ImportedWorld(
-                                            dimension,
-                                            import_java_project(&path, dimension, area),
-                                        ))
+                                        Ok(WorldResult::ImportedWorld(import_java_project(
+                                            &path, dimension, area,
+                                        )))
                                     },
                                 );
                             }
