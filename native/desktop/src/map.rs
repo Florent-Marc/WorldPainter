@@ -257,19 +257,38 @@ impl Map {
         self.reorient(|terrain| terrain.rotate(rotation))
     }
 
+    pub fn scale(
+        &mut self,
+        size: (u32, u32),
+        percent: u16,
+        pivot: i16,
+    ) -> Result<bool, &'static str> {
+        self.finish_stroke();
+        let old_size = self.dimensions();
+        let changed = self.terrain.scale(size, percent, pivot)?;
+        if changed {
+            self.refresh_transformed_terrain(old_size);
+        }
+        Ok(changed)
+    }
+
     fn reorient(&mut self, transform: impl FnOnce(&mut Terrain) -> bool) -> bool {
         self.finish_stroke();
         let old_size = self.dimensions();
-        if !transform(&mut self.terrain) {
-            return false;
+        let changed = transform(&mut self.terrain);
+        if changed {
+            self.refresh_transformed_terrain(old_size);
         }
+        changed
+    }
+
+    fn refresh_transformed_terrain(&mut self, old_size: (u32, u32)) {
         self.tiles.clear();
         self.unsaved = true;
         self.demo = false;
         if old_size != self.dimensions() {
             self.reset();
         }
-        true
     }
 
     pub fn shift_height(&mut self, blocks: i16, move_water: bool) -> bool {

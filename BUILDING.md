@@ -250,6 +250,11 @@ Undo restores the copied fields in one step. The **Transform** menu flips
 the active terrain east–west or north–south, or rotates it by 90° or 180°.
 Each transform moves all column data and is undoable in one step. A 90°
 turn swaps the width and depth.
+- **Scale terrain…** stretches or compresses the whole map
+  to a new width and depth and can adjust relief around a reference Y.
+  Heights interpolate between source columns. Other fields come from
+  their nearest column, and vertical scaling keeps water levels fixed.
+  The editor rejects out-of-range elevations and records one undo step.
 
 Run the standalone terrain tests from the repository root.
 

@@ -348,6 +348,14 @@ struct ResizeTerrain {
     fill: i16,
 }
 
+struct ScaleTerrain {
+    width: u32,
+    depth: u32,
+    percent: u16,
+    pivot: i16,
+    error: Option<&'static str>,
+}
+
 struct HeightShift {
     blocks: i16,
     move_water: bool,
@@ -371,6 +379,7 @@ struct Desktop {
     file_action: Option<FileAction>,
     new_terrain: Option<NewTerrain>,
     resize_terrain: Option<ResizeTerrain>,
+    scale_terrain: Option<ScaleTerrain>,
     merge_terrain: Option<MergeTerrain>,
     height_shift: Option<HeightShift>,
     file_path: String,
@@ -408,6 +417,7 @@ impl Desktop {
             file_action: None,
             new_terrain: None,
             resize_terrain: None,
+            scale_terrain: None,
             merge_terrain: None,
             height_shift: None,
             file_path: String::new(),
@@ -489,6 +499,7 @@ impl Desktop {
             )
             || self.new_terrain.is_some()
             || self.resize_terrain.is_some()
+            || self.scale_terrain.is_some()
             || self.merge_terrain.is_some()
             || self.height_shift.is_some()
             || self.leave_terrain.is_some()
@@ -632,6 +643,17 @@ impl Desktop {
                     }
                 }
             });
+            if ui.button("Scale terrain…").clicked() {
+                let (width, depth) = self.map.dimensions();
+                self.file_action = None;
+                self.scale_terrain = Some(ScaleTerrain {
+                    width,
+                    depth,
+                    percent: 100,
+                    pivot: 64,
+                    error: None,
+                });
+            }
             if ui.button("Resize…").clicked() {
                 let (width, depth) = self.map.dimensions();
                 self.file_action = None;
@@ -888,6 +910,78 @@ impl Desktop {
         self.world_status = Some(status);
         self.world_job = None;
         self.importing = false;
+    }
+
+    fn scale_terrain_dialog(&mut self, ctx: &egui::Context) {
+        let Some(options) = &mut self.scale_terrain else {
+            return;
+        };
+        let response = egui::Modal::new(egui::Id::new("scale-terrain")).show(ctx, |ui| {
+            ui.heading("Scale terrain");
+            egui::Grid::new("scale-terrain-fields").show(ui, |ui| {
+                for (label, value) in [
+                    ("Width (blocks)", &mut options.width),
+                    ("Depth (blocks)", &mut options.depth),
+                ] {
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(value).range(1..=MAX_SIDE));
+                    ui.end_row();
+                }
+                ui.label("Relief scale");
+                ui.add(
+                    egui::DragValue::new(&mut options.percent)
+                        .range(0..=400)
+                        .suffix("%"),
+                );
+                ui.end_row();
+                ui.label("Reference altitude Y");
+                ui.add(
+                    egui::DragValue::new(&mut options.pivot)
+                        .range(MIN_HEIGHT as i16..=MAX_HEIGHT as i16),
+                );
+                ui.end_row();
+            });
+            ui.label(
+                "Relief scales around the reference altitude. Water levels stay fixed vertically.",
+            );
+            if let Some(error) = options.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.horizontal(|ui| {
+                let apply = ui.button("Apply scale").clicked();
+                if ui.button("Cancel").clicked() {
+                    ui.close();
+                }
+                apply
+            })
+            .inner
+        });
+        if response.inner {
+            match self.map.scale(
+                (options.width, options.depth),
+                options.percent,
+                options.pivot,
+            ) {
+                Ok(changed) => {
+                    self.world_status = Some(
+                        if changed {
+                            "Terrain scaled."
+                        } else {
+                            "Terrain already matches these settings."
+                        }
+                        .to_owned(),
+                    );
+                    self.scale_terrain = None;
+                }
+                Err(error) => options.error = Some(error),
+            }
+        } else if response.response.should_close()
+            || (response.is_top_modal
+                && ctx
+                    .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+        {
+            self.scale_terrain = None;
+        }
     }
 
     fn height_shift_dialog(&mut self, ctx: &egui::Context) {
@@ -1613,6 +1707,7 @@ impl eframe::App for Desktop {
         self.replace_project_dialog(ctx);
         self.new_terrain_dialog(ctx);
         self.resize_terrain_dialog(ctx);
+        self.scale_terrain_dialog(ctx);
         self.merge_terrain_dialog(ctx);
         self.height_shift_dialog(ctx);
         self.unsaved_changes_dialog(ctx);

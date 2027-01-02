@@ -439,6 +439,61 @@ impl Terrain {
         true
     }
 
+    /// Resample a map and scale the relief around a fixed elevation as one history entry.
+    /// Heights are interpolated, while other fields come from the nearest source column.
+    pub fn scale(
+        &mut self,
+        (width, depth): (u32, u32),
+        height_percent: u16,
+        pivot_y: i16,
+    ) -> Result<bool, &'static str> {
+        if !(1..=MAX_SIDE).contains(&width) || !(1..=MAX_SIDE).contains(&depth) {
+            return Err("Invalid terrain dimensions.");
+        }
+        if !(MIN_HEIGHT as i16..=MAX_HEIGHT as i16).contains(&pivot_y) {
+            return Err("Reference altitude is outside the terrain limits.");
+        }
+        if (width, depth) == (self.width, self.depth) && height_percent == 100 {
+            return Ok(false);
+        }
+
+        let x_samples = scale_axis(self.width, width);
+        let z_samples = scale_axis(self.depth, depth);
+        let pivot = (f64::from(pivot_y) - f64::from(MIN_HEIGHT)) * f64::from(u16::MAX)
+            / f64::from(MAX_HEIGHT - MIN_HEIGHT);
+        let factor = f64::from(height_percent) / 100.0;
+        let interpolate = |start: f64, end: f64, fraction| start + (end - start) * fraction;
+        let mut out_of_range = false;
+        let scaled = Self::from_cells(width, depth, |x, z| {
+            let (left, right, tx) = x_samples[x as usize];
+            let (top, bottom, tz) = z_samples[z as usize];
+            let upper = interpolate(
+                f64::from(self.cell(left, top).height),
+                f64::from(self.cell(right, top).height),
+                tx,
+            );
+            let lower = interpolate(
+                f64::from(self.cell(left, bottom).height),
+                f64::from(self.cell(right, bottom).height),
+                tx,
+            );
+            let sample = interpolate(upper, lower, tz);
+            let height = (pivot + (sample - pivot) * factor).round();
+            out_of_range |= !(0.0..=f64::from(u16::MAX)).contains(&height);
+
+            let mut cell = self.cell(
+                if tx < 0.5 { left } else { right },
+                if tz < 0.5 { top } else { bottom },
+            );
+            cell.height = height as u16;
+            cell
+        });
+        if out_of_range {
+            return Err("Scaled elevations would exceed Y −64 to 320.");
+        }
+        Ok(self.record_reorientation(scaled))
+    }
+
     /// Shift every ground sample, optionally moving stored water levels too.
     /// Returns false if the shift is zero or would exceed the supported height range.
     pub fn shift_height(&mut self, blocks: i16, move_water: bool) -> bool {
@@ -949,6 +1004,18 @@ impl Terrain {
     }
 }
 
+fn scale_axis(old_size: u32, new_size: u32) -> Vec<(u32, u32, f64)> {
+    (0..new_size)
+        .map(|index| {
+            let position = ((f64::from(index) + 0.5) * f64::from(old_size) / f64::from(new_size)
+                - 0.5)
+                .clamp(0.0, f64::from(old_size - 1));
+            let lower = position.floor() as u32;
+            (lower, (lower + 1).min(old_size - 1), position.fract())
+        })
+        .collect()
+}
+
 fn read_woodland(cell: &[u8]) -> u8 {
     cell.get(6).copied().unwrap_or(0)
 }
@@ -1033,6 +1100,41 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scaling_interpolates_relief_and_preserves_categorical_fields() {
+        let mut terrain = Terrain::from_cells(2, 1, |x, _| Cell {
+            height: encode(60.0 + x as f32 * 40.0),
+            material: if x == 0 {
+                Material::Sand
+            } else {
+                Material::Grass
+            },
+            water: 70,
+            biome: Biome::Swamp,
+            woodland: 40,
+        });
+        terrain.dimension = WorldDimension::Nether;
+        let original = terrain.cells().collect::<Vec<_>>();
+        assert_eq!(terrain.scale((3, 5), 50, 80), Ok(true));
+        assert_eq!((terrain.width(), terrain.depth()), (3, 5));
+        assert_eq!(terrain.dimension, WorldDimension::Nether);
+        for (x, expected) in [(0, 70.0), (1, 80.0), (2, 90.0)] {
+            assert!((terrain.height(x, 4).unwrap() - expected).abs() < 0.01);
+        }
+        assert_eq!(terrain.material(0, 4), Some(Material::Sand));
+        assert_eq!(terrain.material(1, 4), Some(Material::Grass));
+        assert_eq!(terrain.water_level(1, 4), Some(70));
+        assert_eq!(terrain.biome(1, 4), Some(Biome::Swamp));
+        assert_eq!(terrain.woodland(1, 4), Some(40));
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(original));
+        assert!(terrain.scale((5, 5), 500, -64).is_err());
+        assert_eq!((terrain.width(), terrain.depth()), (2, 1));
+        assert_eq!(terrain.scale((2, 1), 100, 64), Ok(false));
+        terrain.redo().unwrap();
+        assert_eq!((terrain.width(), terrain.depth()), (3, 5));
+    }
 
     #[test]
     fn rotations_keep_complete_columns_and_undo_rectangular_dimension_changes() {
