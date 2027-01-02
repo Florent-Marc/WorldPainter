@@ -115,6 +115,18 @@ and layer visibility are saved under the prototype's own application name.
 The prototype starts with locally generated terrain and runs separately
 from Swing.
 
+### Edit multiple dimensions in one Rust project
+
+Use the **Dimension** selector in the toolbar to switch terrains or add
+a dimension. An added dimension starts flat at Y 64 with the current
+terrain's width and depth. Every dimension keeps its own terrain and
+session undo history. Saving to `.wpt` stores all dimensions and the
+active one. Previously saved single-dimension projects still open.
+
+Multi-dimension projects require this version of the Rust editor.
+PNG, Minecraft and Java `.world` exports use the active terrain. The
+Java bridge still imports one dimension at a time into a new Rust project.
+
 ### Open a WorldPainter project in Rust
 
 Build the Java standalone JAR from this branch. With Java 17 or newer on

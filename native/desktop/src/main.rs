@@ -1385,6 +1385,35 @@ impl eframe::App for Desktop {
                     }
                 });
             });
+            ui.add_enabled_ui(
+                !self.replacing_terrain() && self.file_action.is_none(),
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Dimension");
+                        egui::ComboBox::from_id_salt("active-project-dimension")
+                            .selected_text(dimension_label(self.map.dimension()))
+                            .show_ui(ui, |ui| {
+                                for dimension in [
+                                    WorldDimension::Overworld,
+                                    WorldDimension::Nether,
+                                    WorldDimension::End,
+                                ] {
+                                    let label = if self.map.has_dimension(dimension) {
+                                        dimension_label(dimension).to_owned()
+                                    } else {
+                                        format!("Add {}", dimension_label(dimension))
+                                    };
+                                    if ui
+                                        .selectable_label(self.map.dimension() == dimension, label)
+                                        .clicked()
+                                    {
+                                        self.map.select_or_add_dimension(dimension);
+                                    }
+                                }
+                            });
+                    });
+                },
+            );
             ui.add_enabled_ui(!self.replacing_terrain(), |ui| self.terrain_toolbar(ui));
         });
         if self.settings.layout.palette == PaletteMode::AutoHide {

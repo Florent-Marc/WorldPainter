@@ -22,6 +22,7 @@ const ROAD: &[(f32, f32)] = &[
 ];
 
 pub struct Map {
+    other_terrains: Vec<Terrain>,
     tiles: HashMap<(u32, u32), Tile>,
     camera: Camera,
     terrain: Terrain,
@@ -80,6 +81,7 @@ impl Default for Map {
     fn default() -> Self {
         Self {
             tiles: HashMap::new(),
+            other_terrains: Vec::new(),
             camera: Camera::default(),
             terrain: Terrain::from_fn_with_water(SIZE as u32, SIZE as u32, 63, |x, z| {
                 elevation(x as f32, z as f32)
@@ -141,12 +143,15 @@ impl Map {
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
         let project = is_project(path)?;
-        let terrain = if project {
-            Terrain::open_project(path).map_err(|error| error.to_string())?
+        if project {
+            let mut terrains = worldpainter_terrain_core::world_project::open(path)
+                .map_err(|error| error.to_string())?;
+            self.replace_terrain(terrains.remove(0));
+            self.other_terrains = terrains;
         } else {
-            Terrain::open_png(path).map_err(|error| error.to_string())?
-        };
-        self.replace_terrain(terrain);
+            let terrain = Terrain::open_png(path).map_err(|error| error.to_string())?;
+            self.replace_terrain(terrain);
+        }
         self.project_path = project.then(|| path.to_owned());
         self.unsaved = false;
         Ok(())
@@ -155,6 +160,7 @@ impl Map {
     pub fn replace_terrain(&mut self, terrain: Terrain) {
         self.terrain = terrain;
         self.project_path = None;
+        self.other_terrains.clear();
         self.unsaved = true;
         self.tiles.clear();
         self.demo = false;
@@ -164,6 +170,40 @@ impl Map {
 
     pub fn dimension(&self) -> WorldDimension {
         self.terrain.dimension
+    }
+
+    pub fn has_dimension(&self, dimension: WorldDimension) -> bool {
+        self.dimension() == dimension
+            || self
+                .other_terrains
+                .iter()
+                .any(|terrain| terrain.dimension == dimension)
+    }
+
+    pub fn select_or_add_dimension(&mut self, dimension: WorldDimension) {
+        if self.dimension() == dimension {
+            return;
+        }
+        self.finish_stroke();
+        let terrain = if let Some(index) = self
+            .other_terrains
+            .iter()
+            .position(|terrain| terrain.dimension == dimension)
+        {
+            self.other_terrains.swap_remove(index)
+        } else {
+            let (width, depth) = self.dimensions();
+            let mut terrain = Terrain::from_fn(width, depth, |_, _| 64.0)
+                .expect("current terrain dimensions are valid");
+            terrain.dimension = dimension;
+            self.unsaved = true;
+            terrain
+        };
+        self.other_terrains
+            .push(std::mem::replace(&mut self.terrain, terrain));
+        self.tiles.clear();
+        self.demo = false;
+        self.reset();
     }
 
     pub fn dimensions(&self) -> (u32, u32) {
@@ -194,9 +234,12 @@ impl Map {
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         self.finish_stroke();
         if is_project(path)? {
-            self.terrain
-                .save_project(path)
-                .map_err(|error| error.to_string())?;
+            worldpainter_terrain_core::world_project::save(
+                path,
+                &self.terrain,
+                &self.other_terrains,
+            )
+            .map_err(|error| error.to_string())?;
             self.project_path = Some(path.to_owned());
             self.unsaved = false;
             Ok(())
@@ -217,9 +260,12 @@ impl Map {
 
     pub fn replace_project(&mut self, path: &Path) -> Result<(), String> {
         self.finish_stroke();
-        self.terrain
-            .replace_project(path)
-            .map_err(|error| error.to_string())?;
+        worldpainter_terrain_core::world_project::replace(
+            path,
+            &self.terrain,
+            &self.other_terrains,
+        )
+        .map_err(|error| error.to_string())?;
         self.project_path = Some(path.to_owned());
         self.unsaved = false;
         Ok(())
@@ -630,6 +676,37 @@ pub fn biome_colour(biome: Biome) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_dimensions_keeps_their_history_and_saves_them_together() {
+        let path = std::env::temp_dir().join(format!(
+            "worldpainter-dimensions-{}.wpt",
+            std::process::id()
+        ));
+        let mut map = Map::default();
+        map.replace_terrain(Terrain::from_fn(8, 8, |_, _| 80.0).unwrap());
+        map.select_or_add_dimension(WorldDimension::Nether);
+        map.terrain.begin_stroke();
+        map.draw_stroke(Vec2::splat(4.5), BrushSettings::default(), Brush::Raise);
+        map.select_or_add_dimension(WorldDimension::Overworld);
+        assert_eq!(
+            map.terrain.height(4, 4),
+            Terrain::from_fn(1, 1, |_, _| 80.0).unwrap().height(0, 0)
+        );
+        assert!(!map.can_undo());
+        map.select_or_add_dimension(WorldDimension::Nether);
+        assert!(map.can_undo());
+        map.save(&path).unwrap();
+
+        let mut reopened = Map::default();
+        reopened.open(&path).unwrap();
+        assert_eq!(reopened.dimension(), WorldDimension::Nether);
+        assert!(reopened.terrain.height(4, 4).unwrap() > 70.0);
+        reopened.select_or_add_dimension(WorldDimension::Overworld);
+        assert!(!reopened.has_unsaved_changes());
+        assert!((reopened.terrain.height(4, 4).unwrap() - 80.0).abs() < 0.01);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn dirty_state_survives_png_export_and_failed_project_save() {

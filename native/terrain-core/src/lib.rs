@@ -9,6 +9,7 @@ use image::{DynamicImage, ImageBuffer, ImageFormat, ImageReader, Luma};
 mod hills;
 mod minecraft;
 mod minecraft_import;
+pub mod world_project;
 pub use hills::HillSettings;
 pub use minecraft_import::ChunkArea;
 pub const MIN_HEIGHT: f32 = -64.0;
@@ -547,35 +548,7 @@ impl Terrain {
 
     /// Replace an existing project after its new contents have been written and synced.
     pub fn replace_project(&self, path: &Path) -> io::Result<()> {
-        let metadata = std::fs::symlink_metadata(path)?;
-        if !metadata.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Expected a regular project file",
-            ));
-        }
-
-        static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-        let (temp, mut file) = loop {
-            let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let name = format!(".worldpainter-{}-{sequence}.tmp", std::process::id());
-            let temp = path.with_file_name(name);
-            match OpenOptions::new().write(true).create_new(true).open(&temp) {
-                Ok(file) => break (temp, file),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error),
-            }
-        };
-        let result = file
-            .write_all(&self.project_bytes())
-            .and_then(|()| file.set_permissions(metadata.permissions()))
-            .and_then(|()| file.sync_all());
-        drop(file);
-        let result = result.and_then(|()| std::fs::rename(&temp, path));
-        if result.is_err() {
-            let _ = std::fs::remove_file(temp);
-        }
-        result
+        replace_project_bytes(path, &self.project_bytes())
     }
 
     pub fn write_project(&self, mut writer: impl Write) -> io::Result<()> {
@@ -848,6 +821,38 @@ fn read_water(cell: &[u8]) -> i16 {
 
 fn valid_water(level: i16) -> bool {
     level == DRY || (MIN_HEIGHT as i16..=MAX_HEIGHT as i16).contains(&level)
+}
+
+fn replace_project_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a regular project file",
+        ));
+    }
+
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let (temp, mut file) = loop {
+        let sequence = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+        let name = format!(".worldpainter-{}-{sequence}.tmp", std::process::id());
+        let temp = path.with_file_name(name);
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    };
+    let result = file
+        .write_all(bytes)
+        .and_then(|()| file.set_permissions(metadata.permissions()))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| std::fs::rename(&temp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
 }
 
 fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
