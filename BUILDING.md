@@ -237,8 +237,9 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   Choose **Copy Selection** and click to place the top-left corner of the
   selected area. You can choose which supported fields to copy. Overlap
   uses the original source columns, the selection itself stays in place,
-  and Undo reverts the placement in one step. The Rust tool copies onto
-  existing terrain using the Java tool's default placement mode.
+  and Undo reverts the placement in one step. **Blend edges** uses the
+  Java tool's 16-block transition on existing terrain. For water blending,
+  a dry column contributes its ground level.
 - Use **Save…** and enter an absolute path for the first save.
   Once a `.wpt` is open or saved, **Save** (Ctrl+S or Command+S) updates that
   project. **Save As…** writes to another path and asks before replacing an

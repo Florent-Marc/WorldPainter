@@ -738,6 +738,7 @@ impl Desktop {
                 ui.checkbox(&mut fields.water, "Water");
                 ui.checkbox(&mut fields.biome, "Biomes");
                 ui.checkbox(&mut fields.woodland, "Woodland");
+                ui.checkbox(&mut self.brush.blend_selection, "Blend edges");
                 ui.add_enabled_ui(fields.woodland, |ui| {
                     ui.checkbox(
                         &mut self.brush.replace_woodland,

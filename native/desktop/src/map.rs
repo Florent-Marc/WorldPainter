@@ -60,6 +60,7 @@ pub struct BrushSettings {
     pub filter: BrushFilter,
     pub copy_fields: MergeFields,
     pub replace_woodland: bool,
+    pub blend_selection: bool,
     pub strength: f32,
     pub blend: u32,
     pub target: f32,
@@ -110,6 +111,7 @@ impl Default for BrushSettings {
             filter: BrushFilter::default(),
             copy_fields: MergeFields::default(),
             replace_woodland: true,
+            blend_selection: false,
             strength: 8.0,
             blend: 65,
             target: 70.0,
@@ -579,10 +581,12 @@ impl Map {
                 let world = self.camera.from_screen(origin, cursor, scale);
                 let target = (world.x.floor() as i32, world.y.floor() as i32);
                 self.finish_stroke();
-                if let Some(bounds) =
-                    self.terrain
-                        .copy_selection(target, brush.copy_fields, brush.replace_woodland)
-                {
+                if let Some(bounds) = self.terrain.copy_selection_with_blend(
+                    target,
+                    brush.copy_fields,
+                    brush.replace_woodland,
+                    brush.blend_selection,
+                ) {
                     self.unsaved = true;
                     self.invalidate(bounds);
                 }

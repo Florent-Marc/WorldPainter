@@ -573,6 +573,17 @@ impl Terrain {
         fields: MergeFields,
         replace_woodland: bool,
     ) -> Option<Bounds> {
+        self.copy_selection_with_blend(target, fields, replace_woodland, false)
+    }
+
+    /// Optionally blend the first 16 blocks of the selection boundary, as in WorldPainter Java.
+    pub fn copy_selection_with_blend(
+        &mut self,
+        target: (i32, i32),
+        fields: MergeFields,
+        replace_woodland: bool,
+        blend_edges: bool,
+    ) -> Option<Bounds> {
         if !fields.any() {
             return None;
         }
@@ -586,6 +597,10 @@ impl Terrain {
         let right = i64::from(source.max_x).min(i64::from(self.width - 1) - dx);
         let top = i64::from(source.min_z).max(-dz);
         let bottom = i64::from(source.max_z).min(i64::from(self.depth - 1) - dz);
+        let distances = blend_edges.then(|| self.vertical_selection_distances());
+        let mut random = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(1, |elapsed| (elapsed.as_nanos() as u64).max(1));
         let mut changes = Vec::new();
         for row in top..=bottom {
             for column in left..=right {
@@ -596,10 +611,19 @@ impl Terrain {
                 let x = (column + dx) as u32;
                 let z = (row + dz) as u32;
                 let before = self.cell(x, z);
-                let mut after = fields.overlay(from, before);
-                if !replace_woodland && from.woodland == 0 {
-                    after.woodland = before.woodland;
-                }
+                let blend = distances.as_ref().map_or(1.0, |distances| {
+                    let distance =
+                        self.selection_edge_distance(distances, column as u32, row as u32);
+                    ((1.0 - (distance * std::f64::consts::PI / 16.0).cos()) / 2.0) as f32
+                });
+                let after = blend_selection_column(
+                    from,
+                    before,
+                    fields,
+                    replace_woodland,
+                    blend,
+                    &mut random,
+                );
                 if before != after {
                     changes.push(Change {
                         index: (z * self.width + x) as usize,
@@ -616,6 +640,47 @@ impl Terrain {
         let bounds = self.apply(&changes, true);
         self.record(HistoryEntry::Columns(changes));
         bounds
+    }
+
+    fn vertical_selection_distances(&self) -> Vec<u8> {
+        let mut distances = vec![0; (self.width * self.depth) as usize];
+        for x in 0..self.width {
+            let mut distance = 0_u8;
+            for z in 0..self.depth {
+                distance = if self.is_selected(x, z) {
+                    (distance + 1).min(16)
+                } else {
+                    0
+                };
+                distances[(z * self.width + x) as usize] = distance;
+            }
+            distance = 0;
+            for z in (0..self.depth).rev() {
+                distance = if self.is_selected(x, z) {
+                    (distance + 1).min(16)
+                } else {
+                    0
+                };
+                let entry = &mut distances[(z * self.width + x) as usize];
+                *entry = (*entry).min(distance);
+            }
+        }
+        distances
+    }
+
+    fn selection_edge_distance(&self, distances: &[u8], x: u32, z: u32) -> f64 {
+        // A column's nearest unselected row suffices for the Euclidean distance.
+        let edge = (x + 1).min(self.width - x).min(16);
+        let mut best = edge * edge;
+        let row = (z * self.width) as usize;
+        for column in x.saturating_sub(15)..=(x + 15).min(self.width - 1) {
+            let dx = x.abs_diff(column);
+            if dx * dx < best {
+                let dz = u32::from(distances[row + column as usize]);
+                best = best.min(dx * dx + dz * dz);
+            }
+        }
+        f64::from(best).sqrt()
     }
 
     /// Shift every ground sample, optionally moving stored water levels too.
@@ -1340,6 +1405,62 @@ impl Terrain {
     }
 }
 
+fn blend_selection_column(
+    from: Cell,
+    before: Cell,
+    fields: MergeFields,
+    replace_woodland: bool,
+    blend: f32,
+    random: &mut u64,
+) -> Cell {
+    let mut after = fields.overlay(from, before);
+    if blend == 1.0 {
+        if !replace_woodland && from.woodland == 0 {
+            after.woodland = before.woodland;
+        }
+        return after;
+    }
+    let interpolate =
+        |source: f32, destination: f32| (blend * source + (1.0 - blend) * destination).round();
+    if fields.height {
+        after.height = interpolate(f32::from(from.height), f32::from(before.height)) as u16;
+    }
+    if fields.material && !scatter(blend, random) {
+        after.material = before.material;
+    }
+    if fields.biome && !scatter(blend, random) {
+        after.biome = before.biome;
+    }
+    if fields.water && (from.water != DRY || before.water != DRY) {
+        let level = |cell: Cell| {
+            if cell.water == DRY {
+                decode(cell.height).round()
+            } else {
+                f32::from(cell.water)
+            }
+        };
+        after.water = interpolate(level(from), level(before)) as i16;
+    }
+    if fields.woodland {
+        let cleared = replace_woodland && scatter(blend, random);
+        if from.woodland != 0 {
+            let original = if cleared { 0 } else { before.woodland };
+            after.woodland = interpolate(f32::from(from.woodland), f32::from(original)) as u8;
+        } else {
+            after.woodland = if cleared { 0 } else { before.woodland };
+        }
+    }
+    after
+}
+
+fn scatter(weight: f32, state: &mut u64) -> bool {
+    // Xorshift for visual dithering only.
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    ((*state >> 40) as f32) < weight * 16_777_216.0
+}
+
 fn scale_axis(old_size: u32, new_size: u32) -> Vec<(u32, u32, f64)> {
     (0..new_size)
         .map(|index| {
@@ -1436,6 +1557,57 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_selection_blends_the_first_sixteen_blocks_and_respects_holes() {
+        let mut terrain = Terrain::from_cells(80, 35, |x, z| Cell {
+            height: encode(if x < 35 { 100.0 } else { 60.0 }),
+            material: Material::Automatic,
+            water: DRY,
+            biome: Biome::Automatic,
+            woodland: 0,
+            selected: x < 35 && (x, z) != (26, 17),
+        });
+        let distances = terrain.vertical_selection_distances();
+        assert_eq!(terrain.selection_edge_distance(&distances, 17, 17), 9.0);
+        assert_eq!(
+            terrain.selection_edge_distance(&distances, 16, 16),
+            101.0_f64.sqrt()
+        );
+        terrain
+            .copy_selection_with_blend((40, 0), MergeFields::default(), true, true)
+            .unwrap();
+        let at = |x, z| terrain.height(x, z).unwrap();
+        let expected = 60.0 + 40.0 * (1.0 - (std::f32::consts::PI / 16.0).cos()) / 2.0;
+        assert!((at(40, 15) - expected).abs() < 0.01);
+        assert!(
+            (at(56, 16)
+                - (60.0
+                    + 40.0 * (1.0 - (101.0_f32.sqrt() * std::f32::consts::PI / 16.0).cos()) / 2.0))
+                .abs()
+                < 0.01
+        );
+        assert!((at(66, 17) - 60.0).abs() < 0.01);
+        let mut uniform =
+            Terrain::from_fn(80, 35, |x, _| if x < 35 { 100.0 } else { 60.0 }).unwrap();
+        uniform.apply_region_brush(
+            1.0,
+            Brush::Selection(true),
+            BrushFilter::default(),
+            Bounds {
+                min_x: 0,
+                min_z: 0,
+                max_x: 34,
+                max_z: 34,
+            },
+        );
+        uniform
+            .copy_selection_with_blend((40, 0), MergeFields::default(), true, true)
+            .unwrap();
+        assert!((uniform.height(57, 17).unwrap() - 100.0).abs() < 0.01);
+        terrain.undo().unwrap();
+        assert!((terrain.height(40, 15).unwrap() - 60.0).abs() < 0.01);
+    }
 
     #[test]
     fn copy_selection_keeps_holes_and_uses_original_columns_when_overlapping() {
