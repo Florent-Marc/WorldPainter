@@ -44,12 +44,12 @@ public final class ConvertWptToWorld extends AbstractTool {
     public static void main(String[] args) {
         try {
             if (args.length != 2) {
-                throw new IllegalArgumentException("Usage: ConvertWptToWorld input.wpt output.world");
+                throw new IllegalArgumentException("Usage: ConvertWptToWorld input.wpt|- output.world");
             }
             final Path output = Path.of(args[1]);
             initialisePlatform();
             final World2 world;
-            try (InputStream input = Files.newInputStream(Path.of(args[0]))) {
+            try (InputStream input = "-".equals(args[0]) ? System.in : Files.newInputStream(Path.of(args[0]))) {
                 world = convert(input, output.getFileName().toString());
             }
             final OutputStream stream = Files.newOutputStream(output, CREATE_NEW, WRITE);

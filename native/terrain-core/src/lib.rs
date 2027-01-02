@@ -544,6 +544,10 @@ impl Terrain {
         result
     }
 
+    pub fn write_project(&self, mut writer: impl Write) -> io::Result<()> {
+        writer.write_all(&self.project_bytes())
+    }
+
     fn project_bytes(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(16 + (self.width * self.depth * 7) as usize);
         bytes.extend(TERRAIN_V4);

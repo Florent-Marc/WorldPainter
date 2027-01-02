@@ -7,7 +7,7 @@ use egui_dock::{DockArea, DockState, NodeIndex, Style, TabViewer};
 use map::{BrushSettings, Map, Tool};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
     Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, Terrain, MAX_HEIGHT,
@@ -67,17 +67,8 @@ fn import_java_project(
     dimension: WorldDimension,
     area: Option<WorldTileArea>,
 ) -> Result<Terrain, String> {
-    let classpath = std::env::var_os("WORLDPAINTER_JAVA_CLASSPATH")
-        .filter(|value| !value.is_empty())
-        .ok_or("Set WORLDPAINTER_JAVA_CLASSPATH to the WorldPainter.jar built with the .world converter.")?;
-    let mut command = Command::new("java");
-    command
-        .arg("-Djava.awt.headless=true")
-        .arg("-cp")
-        .arg(classpath)
-        .arg("org.pepsoft.worldpainter.tools.ConvertWorldToWpt")
-        .arg(path)
-        .arg("-");
+    let mut command = java_converter("org.pepsoft.worldpainter.tools.ConvertWorldToWpt")?;
+    command.arg(path).arg("-");
     if let Some(area) = area {
         command.args([
             area.x.to_string(),
@@ -92,16 +83,57 @@ fn import_java_project(
     let output = command.output().map_err(|error| {
         format!("Could not start Java. Install Java 17 or newer and check PATH. {error}")
     })?;
-    if !output.status.success() {
-        let diagnostics = String::from_utf8_lossy(&output.stderr);
-        return Err(diagnostics
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or("The Java converter did not produce a terrain.")
-            .to_owned());
-    }
+    let output = check_converter_output(output)?;
     Terrain::read_project(output.stdout.as_slice()).map_err(|error| error.to_string())
+}
+
+fn export_java_project(terrain: &Terrain, path: &Path) -> Result<(), String> {
+    let mut child = java_converter("org.pepsoft.worldpainter.tools.ConvertWptToWorld")?
+        .arg("-")
+        .arg(path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            format!("Could not start Java. Install Java 17 or newer and check PATH. {error}")
+        })?;
+    let stdin = child.stdin.take().expect("converter stdin is piped");
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || terrain.write_project(stdin));
+        let output = child.wait_with_output().map_err(|error| error.to_string());
+        let written = writer
+            .join()
+            .map_err(|_| "Could not send terrain to the Java converter.");
+        check_converter_output(output?)?;
+        written?.map_err(|error| error.to_string())
+    })
+}
+
+fn java_converter(class: &str) -> Result<Command, String> {
+    let classpath = std::env::var_os("WORLDPAINTER_JAVA_CLASSPATH")
+        .filter(|value| !value.is_empty())
+        .ok_or("Set WORLDPAINTER_JAVA_CLASSPATH to the WorldPainter.jar built with the .world converters.")?;
+    let mut command = Command::new("java");
+    command
+        .arg("-Djava.awt.headless=true")
+        .arg("-cp")
+        .arg(classpath)
+        .arg(class);
+    Ok(command)
+}
+
+fn check_converter_output(output: Output) -> Result<Output, String> {
+    if output.status.success() {
+        return Ok(output);
+    }
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    Err(diagnostics
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("The Java converter failed.")
+        .to_owned())
 }
 
 fn main() -> eframe::Result {
@@ -215,6 +247,7 @@ enum FileAction {
     Open,
     Save,
     Export,
+    ExportWorld,
     Import,
 }
 
@@ -228,6 +261,7 @@ enum LeaveTerrain {
 
 enum WorldResult {
     Exported,
+    ExportedWorld,
     Imported(Terrain),
     ImportedWorld(Result<Terrain, String>),
 }
@@ -504,6 +538,17 @@ impl Desktop {
             {
                 self.request_leave_terrain(LeaveTerrain::Import, ui.ctx());
             }
+            if ui
+                .add_enabled(
+                    self.world_job.is_none(),
+                    egui::Button::new("Export .world…"),
+                )
+                .clicked()
+            {
+                self.file_action = Some(FileAction::ExportWorld);
+                self.file_error = None;
+                self.file_path.clear();
+            }
             if ui.button("Resize…").clicked() {
                 let (width, depth) = self.map.dimensions();
                 self.file_action = None;
@@ -720,6 +765,7 @@ impl Desktop {
         let Some(job) = &self.world_job else { return };
         let status = match job.try_recv() {
             Ok(Ok(WorldResult::Exported)) => "Minecraft world exported.".to_owned(),
+            Ok(Ok(WorldResult::ExportedWorld)) => "WorldPainter .world exported.".to_owned(),
             Ok(Ok(WorldResult::Imported(terrain))) => {
                 let status = format!(
                     "Imported Minecraft terrain ({} × {} blocks).",
@@ -967,6 +1013,11 @@ impl Desktop {
                 "Export world",
                 "Enter the path of a new world folder. Existing folders are preserved.",
             ),
+            FileAction::ExportWorld => (
+                "Export WorldPainter project",
+                "Export .world",
+                "Enter a new .world path. The file can be opened in WorldPainter Java.",
+            ),
             FileAction::Import => (
                 "Import Minecraft Java",
                 "Replace terrain",
@@ -1081,6 +1132,29 @@ impl Desktop {
                                         .map_err(|error| error.to_string())
                                 },
                             );
+                        }
+                        FileAction::ExportWorld => {
+                            if !path
+                                .extension()
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("world"))
+                            {
+                                self.file_error = Some("Enter a path ending in .world.".to_owned());
+                            } else if self.world_job.is_some() {
+                                self.file_error = Some(
+                                    "Wait for the current terrain operation to finish.".to_owned(),
+                                );
+                            } else {
+                                let terrain = self.map.export_snapshot();
+                                self.start_world_job(
+                                    ctx,
+                                    false,
+                                    "Exporting WorldPainter project…",
+                                    move || {
+                                        export_java_project(&terrain, &path)
+                                            .map(|()| WorldResult::ExportedWorld)
+                                    },
+                                );
+                            }
                         }
                         FileAction::Import => {
                             let area = self.import_area;

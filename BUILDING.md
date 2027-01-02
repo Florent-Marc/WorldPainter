@@ -154,8 +154,12 @@ java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
 
 ### Convert a Rust terrain to a Java WorldPainter project
 
-With the standalone JAR built from this branch, save the Rust terrain as a
-`.wpt`, then run the converter from the repository root.
+Launch the Rust editor with `WORLDPAINTER_JAVA_CLASSPATH` set as above.
+Choose **Export .world…** and enter a new file path. The editor exports a
+snapshot of the current terrain, including edits made since the last save.
+
+To convert an existing `.wpt` from the command line, run the converter
+from the repository root.
 
 ```sh
 java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
