@@ -26,21 +26,37 @@ const REDO_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
 const REDO_ALTERNATE: egui::KeyboardShortcut =
     egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::Y);
 
-fn import_java_project(path: &Path) -> Result<Terrain, String> {
+#[derive(Clone, Copy)]
+struct WorldTileArea {
+    x: i32,
+    z: i32,
+    width: u32,
+    depth: u32,
+}
+
+fn import_java_project(path: &Path, area: Option<WorldTileArea>) -> Result<Terrain, String> {
     let classpath = std::env::var_os("WORLDPAINTER_JAVA_CLASSPATH")
         .filter(|value| !value.is_empty())
         .ok_or("Set WORLDPAINTER_JAVA_CLASSPATH to the WorldPainter.jar built with the .world converter.")?;
-    let output = Command::new("java")
+    let mut command = Command::new("java");
+    command
         .arg("-Djava.awt.headless=true")
         .arg("-cp")
         .arg(classpath)
         .arg("org.pepsoft.worldpainter.tools.ConvertWorldToWpt")
         .arg(path)
-        .arg("-")
-        .output()
-        .map_err(|error| {
-            format!("Could not start Java. Install Java 17 or newer and check PATH. {error}")
-        })?;
+        .arg("-");
+    if let Some(area) = area {
+        command.args([
+            area.x.to_string(),
+            area.z.to_string(),
+            area.width.to_string(),
+            area.depth.to_string(),
+        ]);
+    }
+    let output = command.output().map_err(|error| {
+        format!("Could not start Java. Install Java 17 or newer and check PATH. {error}")
+    })?;
     if !output.status.success() {
         let diagnostics = String::from_utf8_lossy(&output.stderr);
         return Err(diagnostics
@@ -178,7 +194,7 @@ enum LeaveTerrain {
 enum WorldResult {
     Exported,
     Imported(Terrain),
-    ImportedWorld(Terrain),
+    ImportedWorld(Result<Terrain, String>),
 }
 
 struct NewTerrain {
@@ -254,6 +270,8 @@ struct Desktop {
     world_job: Option<Receiver<Result<WorldResult, String>>>,
     world_status: Option<String>,
     import_area: ChunkArea,
+    world_crop: bool,
+    world_area: WorldTileArea,
     importing: bool,
 }
 
@@ -284,6 +302,13 @@ impl Desktop {
             world_job: None,
             world_status: None,
             import_area: ChunkArea {
+                x: 0,
+                z: 0,
+                width: 1,
+                depth: 1,
+            },
+            world_crop: false,
+            world_area: WorldTileArea {
                 x: 0,
                 z: 0,
                 width: 1,
@@ -369,6 +394,7 @@ impl Desktop {
                 });
                 self.file_error = None;
                 self.file_path.clear();
+                self.world_crop = false;
             }
             LeaveTerrain::Close => {
                 self.close_confirmed = true;
@@ -665,7 +691,7 @@ impl Desktop {
                 self.map.replace_terrain(terrain);
                 status
             }
-            Ok(Ok(WorldResult::ImportedWorld(terrain))) => {
+            Ok(Ok(WorldResult::ImportedWorld(Ok(terrain)))) => {
                 let status = format!(
                     "Imported WorldPainter surface ({} × {} blocks). Save as .wpt.",
                     terrain.width(),
@@ -673,6 +699,11 @@ impl Desktop {
                 );
                 self.map.replace_terrain(terrain);
                 status
+            }
+            Ok(Ok(WorldResult::ImportedWorld(Err(error)))) => {
+                self.file_error = Some(error);
+                self.file_action = Some(FileAction::Open);
+                "WorldPainter import failed.".to_owned()
             }
             Ok(Err(error)) => format!("Terrain operation failed. {error}"),
             Err(TryRecvError::Disconnected) => "Terrain operation stopped unexpectedly.".to_owned(),
@@ -921,6 +952,41 @@ impl Desktop {
                         )
                         .desired_width(325.0),
                 );
+                let world_project = matches!(action, FileAction::Open)
+                    && Path::new(self.file_path.trim())
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("world"));
+                if world_project {
+                    ui.checkbox(
+                        &mut self.world_crop,
+                        "Import a rectangle of WorldPainter tiles",
+                    );
+                    if self.world_crop {
+                        egui::Grid::new("world-import-area").show(ui, |ui| {
+                            for (label, value) in [
+                                ("First tile X", &mut self.world_area.x),
+                                ("First tile Z", &mut self.world_area.z),
+                            ] {
+                                ui.label(label);
+                                ui.add(egui::DragValue::new(value));
+                                ui.end_row();
+                            }
+                            for (label, value) in [
+                                ("Width (tiles)", &mut self.world_area.width),
+                                ("Depth (tiles)", &mut self.world_area.depth),
+                            ] {
+                                ui.label(label);
+                                ui.add(egui::DragValue::new(value).range(1..=MAX_SIDE / TILE_SIZE));
+                                ui.end_row();
+                            }
+                        });
+                        ui.label(format!(
+                            "{} × {} blocks. Every selected tile must exist.",
+                            self.world_area.width * TILE_SIZE,
+                            self.world_area.depth * TILE_SIZE
+                        ));
+                    }
+                }
                 if matches!(action, FileAction::Import) {
                     const LIMIT: u32 = 2048 / 16;
                     for (label, value) in [
@@ -980,22 +1046,21 @@ impl Desktop {
                                 },
                             );
                         }
-                        FileAction::Open
-                            if path
-                                .extension()
-                                .is_some_and(|ext| ext.eq_ignore_ascii_case("world")) =>
-                        {
+                        FileAction::Open if world_project => {
                             if self.world_job.is_some() {
                                 self.file_error = Some(
                                     "Wait for the current terrain operation to finish.".to_owned(),
                                 );
                             } else {
+                                let area = self.world_crop.then_some(self.world_area);
                                 self.start_world_job(
                                     ctx,
                                     true,
                                     "Importing WorldPainter project…",
                                     move || {
-                                        import_java_project(&path).map(WorldResult::ImportedWorld)
+                                        Ok(WorldResult::ImportedWorld(import_java_project(
+                                            &path, area,
+                                        )))
                                     },
                                 );
                             }

@@ -137,9 +137,13 @@ layers, objects, lava and other dimensions are omitted. The imported
 northwest corner becomes (0, 0). The selected area must be a complete
 rectangle without void columns, at most 2048 × 2048 blocks.
 
-Use the command line converter to extract a specific rectangle from a
-larger or irregular world. The four optional numbers are the starting X
-and Z tile coordinates, then width and depth in 128-block tiles.
+For a larger or irregular world, enable **Import a rectangle of
+WorldPainter tiles** after entering the path. Set the first tile X and Z,
+then the width and depth in 128-block tiles. Up to 16 tiles fit per side.
+You can correct the selection in the same dialog if the area cannot be
+imported.
+
+The command line converter accepts the same four tile values.
 
 ```sh
 java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \
