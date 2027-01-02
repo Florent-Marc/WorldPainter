@@ -726,9 +726,7 @@ impl Desktop {
                     .prefix("Radius "),
             );
             let filter = &mut self.brush.filter;
-            let filtered = filter.altitude.is_some()
-                || filter.slope.is_some()
-                || filter.water != WaterFilter::Any;
+            let filtered = filter.is_active();
             ui.menu_button(
                 if filtered {
                     "Filters (active)"
@@ -764,6 +762,45 @@ impl Desktop {
                     ui.radio_value(&mut filter.water, WaterFilter::Any, "Any water coverage");
                     ui.radio_value(&mut filter.water, WaterFilter::Dry, "Dry ground only");
                     ui.radio_value(&mut filter.water, WaterFilter::Submerged, "Underwater only");
+                    ui.separator();
+                    let material = filter
+                        .material
+                        .map_or_else(|| "Any".to_owned(), |material| format!("{material:?}"));
+                    egui::CollapsingHeader::new(format!("Material: {material}"))
+                        .id_salt("filter-material")
+                        .show(ui, |ui| {
+                            ui.selectable_value(&mut filter.material, None, "Any");
+                            for material in Material::ALL {
+                                ui.selectable_value(
+                                    &mut filter.material,
+                                    Some(material),
+                                    format!("{material:?}"),
+                                );
+                            }
+                        });
+                    let biome = filter.biome.map_or("Any", Biome::label);
+                    egui::CollapsingHeader::new(format!("Biome: {biome}"))
+                        .id_salt("filter-biome")
+                        .show(ui, |ui| {
+                            ui.selectable_value(&mut filter.biome, None, "Any");
+                            for biome in Biome::ALL {
+                                ui.selectable_value(&mut filter.biome, Some(biome), biome.label());
+                            }
+                        });
+                    let mut use_woodland = filter.woodland.is_some();
+                    if ui
+                        .checkbox(&mut use_woodland, "Limit woodland density")
+                        .changed()
+                    {
+                        filter.woodland = use_woodland.then_some((0, 100));
+                    }
+                    if let Some((min, max)) = &mut filter.woodland {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(min).range(0..=*max).suffix("%"));
+                            ui.label("to");
+                            ui.add(egui::DragValue::new(max).range(*min..=100).suffix("%"));
+                        });
+                    }
                 },
             );
             let shapes = [
@@ -830,14 +867,7 @@ impl Desktop {
                     egui::ComboBox::from_id_salt("paint-material")
                         .selected_text(format!("{:?}", self.brush.material))
                         .show_ui(ui, |ui| {
-                            for material in [
-                                Material::Automatic,
-                                Material::Grass,
-                                Material::Dirt,
-                                Material::Stone,
-                                Material::Sand,
-                                Material::Gravel,
-                            ] {
+                            for material in Material::ALL {
                                 ui.selectable_value(
                                     &mut self.brush.material,
                                     material,

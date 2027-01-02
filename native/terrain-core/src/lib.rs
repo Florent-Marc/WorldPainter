@@ -54,6 +54,15 @@ pub enum Material {
 }
 
 impl Material {
+    pub const ALL: [Self; 6] = [
+        Self::Automatic,
+        Self::Grass,
+        Self::Dirt,
+        Self::Stone,
+        Self::Sand,
+        Self::Gravel,
+    ];
+
     fn from_byte(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::Automatic),
@@ -161,6 +170,21 @@ pub struct BrushFilter {
     /// Inclusive slope bounds in degrees, between 0 and 90.
     pub slope: Option<(u8, u8)>,
     pub water: WaterFilter,
+    pub material: Option<Material>,
+    pub biome: Option<Biome>,
+    /// Inclusive woodland density bounds, 0 to 100 percent.
+    pub woodland: Option<(u8, u8)>,
+}
+
+impl BrushFilter {
+    pub fn is_active(self) -> bool {
+        self.altitude.is_some()
+            || self.slope.is_some()
+            || self.water != WaterFilter::Any
+            || self.material.is_some()
+            || self.biome.is_some()
+            || self.woodland.is_some()
+    }
 }
 
 impl BrushTip {
@@ -908,6 +932,14 @@ impl Terrain {
         } else {
             None
         };
+        let woodland = if let Some((min, max)) = filter.woodland {
+            if min > max || max > 100 {
+                return None;
+            }
+            Some(min..=max)
+        } else {
+            None
+        };
         let r = radius as f32;
         let x_min = ((x - r).floor() as i32).max(0);
         let x_max = ((x + r).ceil() as i32).min(self.width as i32 - 1);
@@ -928,6 +960,13 @@ impl Terrain {
                 if altitude
                     .as_ref()
                     .is_some_and(|range| !range.contains(&before.height))
+                    || filter
+                        .material
+                        .is_some_and(|material| material != before.material)
+                    || filter.biome.is_some_and(|biome| biome != before.biome)
+                    || woodland
+                        .as_ref()
+                        .is_some_and(|range| !range.contains(&before.woodland))
                     || (filter.water == WaterFilter::Dry && submerged)
                     || (filter.water == WaterFilter::Submerged && !submerged)
                     || slope
@@ -1183,6 +1222,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn brush_filters_by_stored_material_biome_and_woodland_before_painting() {
+        let mut terrain = Terrain::from_cells(4, 1, |x, _| Cell {
+            height: encode(70.0),
+            water: DRY,
+            material: if x == 1 {
+                Material::Grass
+            } else {
+                Material::Sand
+            },
+            biome: if x == 2 { Biome::Plains } else { Biome::Forest },
+            woodland: if x == 3 { 70 } else { 40 },
+        });
+        let filter = BrushFilter {
+            material: Some(Material::Sand),
+            biome: Some(Biome::Forest),
+            woodland: Some((40, 40)),
+            altitude: Some((70, 70)),
+            ..BrushFilter::default()
+        };
+        let before = terrain.cells().collect::<Vec<_>>();
+        terrain.begin_stroke();
+        assert_eq!(
+            terrain.dab_filtered(
+                (1.5, 0.5),
+                4,
+                1.0,
+                Brush::Paint(Material::Stone),
+                BrushTip::default(),
+                filter
+            ),
+            Some(Bounds {
+                min_x: 0,
+                min_z: 0,
+                max_x: 0,
+                max_z: 0
+            }),
+        );
+        terrain.finish_stroke();
+        assert_eq!(terrain.material(0, 0), Some(Material::Stone));
+        assert!(terrain.cells().skip(1).eq(before.iter().copied().skip(1)));
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(before));
+    }
+
+    #[test]
     fn brush_filters_intersect_and_measure_slope_across_tile_edges() {
         let mut terrain = Terrain::from_cells(131, 3, |x, z| Cell {
             height: encode(match x {
@@ -1198,6 +1282,7 @@ mod tests {
             altitude: Some((60, 60)),
             slope: Some((0, 25)),
             water: WaterFilter::Submerged,
+            ..BrushFilter::default()
         };
         terrain.begin_stroke();
         terrain

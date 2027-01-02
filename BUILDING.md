@@ -221,9 +221,10 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   **Smooth edge**, and **Hard edge** profiles. The hard edge applies full
   strength inside the footprint.
 - Use **Filters** while a brush is active to limit it by altitude, slope
-  in degrees, or water coverage. All active filters must match. Slope
-  uses the steepest angle to an adjacent column and is measured before
-  each dab.
+  in degrees, water coverage, material, biome, or woodland density. All
+  active filters must match. The material and biome filters use stored
+  values, including **Automatic**. Slope uses the steepest angle to an
+  adjacent column. Filters are evaluated before each dab.
 - Use **Save…** and enter an absolute path for the first save.
   Once a `.wpt` is open or saved, **Save** (Ctrl+S or Command+S) updates that
   project. **Save As…** writes to another path and asks before replacing an
