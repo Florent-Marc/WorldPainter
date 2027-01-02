@@ -239,6 +239,13 @@ pub enum MirrorAxis {
     Z,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Rotation {
+    Clockwise,
+    Counterclockwise,
+    HalfTurn,
+}
+
 pub struct Terrain {
     pub dimension: WorldDimension,
     width: u32,
@@ -403,10 +410,32 @@ impl Terrain {
             MirrorAxis::X => self.cell(self.width - 1 - x, z),
             MirrorAxis::Z => self.cell(x, self.depth - 1 - z),
         });
-        if self.cells().eq(reflected.cells()) {
+        self.record_reorientation(reflected)
+    }
+
+    /// Rotate clockwise or counterclockwise as viewed from above, with north at the top.
+    /// A quarter turn swaps the width and depth.
+    pub fn rotate(&mut self, rotation: Rotation) -> bool {
+        let (width, depth) = match rotation {
+            Rotation::HalfTurn => (self.width, self.depth),
+            Rotation::Clockwise | Rotation::Counterclockwise => (self.depth, self.width),
+        };
+        let rotated = Self::from_cells(width, depth, |x, z| match rotation {
+            Rotation::Clockwise => self.cell(z, self.depth - 1 - x),
+            Rotation::Counterclockwise => self.cell(self.width - 1 - z, x),
+            Rotation::HalfTurn => self.cell(self.width - 1 - x, self.depth - 1 - z),
+        });
+        self.record_reorientation(rotated)
+    }
+
+    fn record_reorientation(&mut self, terrain: Self) -> bool {
+        if self.width == terrain.width
+            && self.depth == terrain.depth
+            && self.cells().eq(terrain.cells())
+        {
             return false;
         }
-        self.record_grid_change(reflected);
+        self.record_grid_change(terrain);
         true
     }
 
@@ -1004,6 +1033,41 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rotations_keep_complete_columns_and_undo_rectangular_dimension_changes() {
+        let mut terrain = Terrain::from_cells(129, 3, |x, z| Cell {
+            height: encode((x + z * 30) as f32),
+            material: if x == 0 {
+                Material::Sand
+            } else {
+                Material::Grass
+            },
+            water: if z == 0 { 70 } else { DRY },
+            biome: Biome::Taiga,
+            woodland: (x % 100) as u8,
+        });
+        terrain.dimension = WorldDimension::Nether;
+        let original = terrain.cells().collect::<Vec<_>>();
+        let source_column = terrain.cell(128, 0);
+        assert!(terrain.rotate(Rotation::Clockwise));
+        assert_eq!((terrain.width(), terrain.depth()), (3, 129));
+        assert_eq!(terrain.cell(2, 128), source_column);
+        assert_eq!(terrain.dimension, WorldDimension::Nether);
+        assert!(terrain.rotate(Rotation::Counterclockwise));
+        assert_eq!((terrain.width(), terrain.depth()), (129, 3));
+        assert!(terrain.cells().eq(original.iter().copied()));
+        assert!(terrain.rotate(Rotation::HalfTurn));
+        assert_eq!(terrain.cell(0, 2), source_column);
+        terrain.undo().unwrap();
+        terrain.undo().unwrap();
+        assert_eq!((terrain.width(), terrain.depth()), (3, 129));
+        assert_eq!(terrain.cell(2, 128), source_column);
+        terrain.undo().unwrap();
+        assert!(terrain.cells().eq(original));
+        terrain.redo().unwrap();
+        assert_eq!((terrain.width(), terrain.depth()), (3, 129));
+    }
 
     #[test]
     fn merge_selected_biome_and_woodland_preserve_other_fields() {

@@ -3,8 +3,8 @@ use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, Texture
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use worldpainter_terrain_core::{
-    Biome, Bounds, Brush, BrushShape, BrushTip, Material, MergeFields, MirrorAxis, Terrain,
-    WorldDimension, TILE_SIZE,
+    Biome, Bounds, Brush, BrushShape, BrushTip, Material, MergeFields, MirrorAxis, Rotation,
+    Terrain, WorldDimension, TILE_SIZE,
 };
 
 const SIZE: f32 = 512.0;
@@ -250,15 +250,26 @@ impl Map {
     }
 
     pub fn mirror(&mut self, axis: MirrorAxis) -> bool {
+        self.reorient(|terrain| terrain.mirror(axis))
+    }
+
+    pub fn rotate(&mut self, rotation: Rotation) -> bool {
+        self.reorient(|terrain| terrain.rotate(rotation))
+    }
+
+    fn reorient(&mut self, transform: impl FnOnce(&mut Terrain) -> bool) -> bool {
         self.finish_stroke();
-        if self.terrain.mirror(axis) {
-            self.tiles.clear();
-            self.unsaved = true;
-            self.demo = false;
-            true
-        } else {
-            false
+        let old_size = self.dimensions();
+        if !transform(&mut self.terrain) {
+            return false;
         }
+        self.tiles.clear();
+        self.unsaved = true;
+        self.demo = false;
+        if old_size != self.dimensions() {
+            self.reset();
+        }
+        true
     }
 
     pub fn shift_height(&mut self, blocks: i16, move_water: bool) -> bool {

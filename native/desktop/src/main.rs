@@ -11,7 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
     Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, MergeFields, MirrorAxis,
-    Terrain, WorldDimension, MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
+    Rotation, Terrain, WorldDimension, MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -606,7 +606,20 @@ impl Desktop {
                 self.file_action = None;
                 self.merge_terrain = Some(MergeTerrain::default());
             }
-            ui.menu_button("Mirror", |ui| {
+            ui.menu_button("Transform", |ui| {
+                for (rotation, label) in [
+                    (Rotation::Clockwise, "Rotate 90° clockwise"),
+                    (Rotation::Counterclockwise, "Rotate 90° counterclockwise"),
+                    (Rotation::HalfTurn, "Rotate 180°"),
+                ] {
+                    if ui.button(label).clicked() {
+                        if self.map.rotate(rotation) {
+                            self.world_status = Some("Terrain rotated.".to_owned());
+                        }
+                        ui.close();
+                    }
+                }
+                ui.separator();
                 for (axis, label) in [
                     (MirrorAxis::X, "Flip east–west"),
                     (MirrorAxis::Z, "Flip north–south"),

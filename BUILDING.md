@@ -246,9 +246,10 @@ copies complete columns and records one undo step. In the editor, choose
 **Merge terrain…**, enter another `.wpt` path and set the signed X/Z offset.
 The source must contain the active dimension. Choose which fields to merge:
 height, materials, water, biomes and woodland. All are selected by default.
-Undo restores the copied fields in one step. The **Mirror** menu flips
-the active terrain east–west or north–south, with all column data and
-one undo step.
+Undo restores the copied fields in one step. The **Transform** menu flips
+the active terrain east–west or north–south, or rotates it by 90° or 180°.
+Each transform moves all column data and is undoable in one step. A 90°
+turn swaps the width and depth.
 
 Run the standalone terrain tests from the repository root.
 
