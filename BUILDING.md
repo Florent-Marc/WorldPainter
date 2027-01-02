@@ -240,6 +240,11 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   rejects a shift that would exceed the height range. Undo restores the
   previous elevations in one step.
 
+The Rust terrain core exposes `Terrain::merge_from` for overlaying a
+source terrain at a signed block offset. It clips to the destination map,
+copies complete columns and records one undo step. The operation is currently
+available through the Rust API.
+
 Run the standalone terrain tests from the repository root.
 
 ```sh

@@ -214,14 +214,14 @@ struct TerrainGrid {
 }
 
 enum HistoryEntry {
-    Stroke(Vec<Change>),
+    Columns(Vec<Change>),
     Grid { grid: TerrainGrid, cost: usize },
 }
 
 impl HistoryEntry {
     fn cost(&self) -> usize {
         match self {
-            Self::Stroke(changes) => changes.len(),
+            Self::Columns(changes) => changes.len(),
             Self::Grid { cost, .. } => *cost,
         }
     }
@@ -291,6 +291,45 @@ impl Terrain {
         };
         self.record_grid_change(resized);
         true
+    }
+
+    /// Overlay source columns at the given destination coordinates, clipping to this map.
+    /// The destination keeps its dimensions and its dimension identifier. A change to
+    /// any number of columns is recorded as one undoable operation.
+    pub fn merge_from(&mut self, source: &Self, (x, z): (i32, i32)) -> Option<Bounds> {
+        let x = i64::from(x);
+        let z = i64::from(z);
+        let x_start = x.max(0);
+        let z_start = z.max(0);
+        let x_end = (x + i64::from(source.width)).min(i64::from(self.width));
+        let z_end = (z + i64::from(source.depth)).min(i64::from(self.depth));
+        if x_start >= x_end || z_start >= z_end {
+            return None;
+        }
+        self.finish_stroke();
+
+        let mut changes = Vec::new();
+        let mut bounds = None;
+        for row in z_start..z_end {
+            for column in x_start..x_end {
+                let (dx, dz) = (column as u32, row as u32);
+                let before = self.cell(dx, dz);
+                let after = source.cell((column - x) as u32, (row - z) as u32);
+                if before != after {
+                    self.write_cell(dx, dz, after);
+                    changes.push(Change {
+                        index: (dz * self.width + dx) as usize,
+                        before,
+                        after,
+                    });
+                    include(&mut bounds, dx, dz);
+                }
+            }
+        }
+        if !changes.is_empty() {
+            self.record(HistoryEntry::Columns(changes));
+        }
+        bounds
     }
 
     /// Shift every ground sample, optionally moving stored water levels too.
@@ -737,7 +776,7 @@ impl Terrain {
         if changes.is_empty() {
             return;
         }
-        self.record(HistoryEntry::Stroke(changes));
+        self.record(HistoryEntry::Columns(changes));
     }
 
     fn record(&mut self, entry: HistoryEntry) {
@@ -776,7 +815,7 @@ impl Terrain {
 
     fn apply_history(&mut self, entry: &mut HistoryEntry, forward: bool) -> Option<Bounds> {
         match entry {
-            HistoryEntry::Stroke(changes) => self.apply(changes, forward),
+            HistoryEntry::Columns(changes) => self.apply(changes, forward),
             HistoryEntry::Grid { grid, .. } => {
                 self.swap_grid(grid);
                 Some(Bounds {
@@ -887,6 +926,49 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_clips_across_tiles_and_restores_all_column_data() {
+        let mut destination = Terrain::from_fn(130, 5, |_, _| 64.0).unwrap();
+        let source = Terrain::from_cells(6, 4, |x, z| Cell {
+            height: encode(50.0 + x as f32 + z as f32),
+            material: Material::Gravel,
+            water: 70,
+            biome: Biome::Swamp,
+            woodland: 40,
+        });
+        let before = destination.cells().collect::<Vec<_>>();
+        let bounds = destination.merge_from(&source, (126, -2)).unwrap();
+        assert_eq!(
+            bounds,
+            Bounds {
+                min_x: 126,
+                min_z: 0,
+                max_x: 129,
+                max_z: 1
+            }
+        );
+        for z in 0..destination.depth() {
+            for x in 0..destination.width() {
+                let expected = if x >= 126 && z < 2 {
+                    source.cell(x - 126, z + 2)
+                } else {
+                    before[(z * destination.width() + x) as usize]
+                };
+                assert_eq!(destination.cell(x, z), expected);
+            }
+        }
+        let merged = destination.cells().collect::<Vec<_>>();
+        assert_eq!(destination.undo(), Some(bounds));
+        assert!(destination.cells().eq(before));
+        assert!(destination
+            .merge_from(&source, (i32::MIN, i32::MAX))
+            .is_none());
+        let identical = destination.export_snapshot();
+        assert!(destination.merge_from(&identical, (0, 0)).is_none());
+        assert_eq!(destination.redo(), Some(bounds));
+        assert!(destination.cells().eq(merged));
+    }
 
     #[test]
     fn project_dimension_survives_reopen_resize_and_export_snapshot() {
