@@ -126,14 +126,15 @@ WORLDPAINTER_JAVA_CLASSPATH="$PWD/WorldPainter/WPGUI/target/WorldPainter.jar" \
 ```
 
 Choose **Open…** and enter a trusted WorldPainter `.world` path. The Java
-bridge reads the project and imports its Overworld surface into the Rust
-editor. Save edits to a new `.wpt`. The source `.world` is read-only
+bridge reads the project and imports the surface of the selected dimension
+(**Overworld**, **Nether**, or **End**). Each import becomes a single Rust
+terrain. Save edits to a new `.wpt`. The source `.world` is read-only
 through this workflow.
 
 The bridge imports elevations, water, supported terrain materials and
 painted biomes. Tree layers become a single editable woodland density.
 Unsupported materials and biomes become **Automatic**. Roads, custom
-layers, objects, lava and other dimensions are omitted. The imported
+layers, objects, lava and ceiling dimensions are omitted. The imported
 northwest corner becomes (0, 0). The selected area must be a complete
 rectangle without void columns, at most 2048 × 2048 blocks.
 
@@ -143,7 +144,8 @@ then the width and depth in 128-block tiles. Up to 16 tiles fit per side.
 You can correct the selection in the same dialog if the area cannot be
 imported.
 
-The command line converter accepts the same four tile values.
+The command line converter accepts the same four tile values. Append
+`--dimension=nether` or `--dimension=end` to select another dimension.
 
 ```sh
 java -Djava.awt.headless=true -cp WorldPainter/WPGUI/target/WorldPainter.jar \

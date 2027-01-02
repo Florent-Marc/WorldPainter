@@ -34,7 +34,39 @@ struct WorldTileArea {
     depth: u32,
 }
 
-fn import_java_project(path: &Path, area: Option<WorldTileArea>) -> Result<Terrain, String> {
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum WorldDimension {
+    #[default]
+    Overworld,
+    Nether,
+    End,
+}
+
+impl WorldDimension {
+    const ALL: [Self; 3] = [Self::Overworld, Self::Nether, Self::End];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Overworld => "Overworld",
+            Self::Nether => "Nether",
+            Self::End => "End",
+        }
+    }
+
+    fn converter_arg(self) -> Option<&'static str> {
+        match self {
+            Self::Overworld => None,
+            Self::Nether => Some("--dimension=nether"),
+            Self::End => Some("--dimension=end"),
+        }
+    }
+}
+
+fn import_java_project(
+    path: &Path,
+    dimension: WorldDimension,
+    area: Option<WorldTileArea>,
+) -> Result<Terrain, String> {
     let classpath = std::env::var_os("WORLDPAINTER_JAVA_CLASSPATH")
         .filter(|value| !value.is_empty())
         .ok_or("Set WORLDPAINTER_JAVA_CLASSPATH to the WorldPainter.jar built with the .world converter.")?;
@@ -53,6 +85,9 @@ fn import_java_project(path: &Path, area: Option<WorldTileArea>) -> Result<Terra
             area.width.to_string(),
             area.depth.to_string(),
         ]);
+    }
+    if let Some(argument) = dimension.converter_arg() {
+        command.arg(argument);
     }
     let output = command.output().map_err(|error| {
         format!("Could not start Java. Install Java 17 or newer and check PATH. {error}")
@@ -270,6 +305,7 @@ struct Desktop {
     world_job: Option<Receiver<Result<WorldResult, String>>>,
     world_status: Option<String>,
     import_area: ChunkArea,
+    world_dimension: WorldDimension,
     world_crop: bool,
     world_area: WorldTileArea,
     importing: bool,
@@ -307,6 +343,7 @@ impl Desktop {
                 width: 1,
                 depth: 1,
             },
+            world_dimension: WorldDimension::default(),
             world_crop: false,
             world_area: WorldTileArea {
                 x: 0,
@@ -394,6 +431,7 @@ impl Desktop {
                 });
                 self.file_error = None;
                 self.file_path.clear();
+                self.world_dimension = WorldDimension::default();
                 self.world_crop = false;
             }
             LeaveTerrain::Close => {
@@ -917,7 +955,7 @@ impl Desktop {
             FileAction::Open => (
                 "Open terrain",
                 "Replace terrain",
-                "Open a .wpt, .png, or a trusted .world project. The Java bridge imports the Overworld surface.",
+                "Open a .wpt, .png, or a trusted .world project. The Java bridge imports one dimension’s surface.",
             ),
             FileAction::Save => (
                 "Save terrain",
@@ -957,6 +995,17 @@ impl Desktop {
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("world"));
                 if world_project {
+                    egui::ComboBox::from_id_salt("world-import-dimension")
+                        .selected_text(self.world_dimension.label())
+                        .show_ui(ui, |ui| {
+                            for dimension in WorldDimension::ALL {
+                                ui.selectable_value(
+                                    &mut self.world_dimension,
+                                    dimension,
+                                    dimension.label(),
+                                );
+                            }
+                        });
                     ui.checkbox(
                         &mut self.world_crop,
                         "Import a rectangle of WorldPainter tiles",
@@ -1052,6 +1101,7 @@ impl Desktop {
                                     "Wait for the current terrain operation to finish.".to_owned(),
                                 );
                             } else {
+                                let dimension = self.world_dimension;
                                 let area = self.world_crop.then_some(self.world_area);
                                 self.start_world_job(
                                     ctx,
@@ -1059,7 +1109,7 @@ impl Desktop {
                                     "Importing WorldPainter project…",
                                     move || {
                                         Ok(WorldResult::ImportedWorld(import_java_project(
-                                            &path, area,
+                                            &path, dimension, area,
                                         )))
                                     },
                                 );

@@ -26,6 +26,8 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static java.nio.file.StandardOpenOption.CREATE_NEW;
 import static java.nio.file.StandardOpenOption.WRITE;
 import static org.pepsoft.worldpainter.Constants.TILE_SIZE;
+import static org.pepsoft.worldpainter.Dimension.Anchor.END_DETAIL;
+import static org.pepsoft.worldpainter.Dimension.Anchor.NETHER_DETAIL;
 import static org.pepsoft.worldpainter.Dimension.Anchor.NORMAL_DETAIL;
 
 /** Extracts the supported surface data from a trusted WorldPainter project into a WPTILE04 project. */
@@ -37,20 +39,32 @@ public final class ConvertWorldToWpt extends AbstractTool {
         final PrintStream output = System.out;
         System.setOut(System.err);
         try {
-            if ((args.length != 2) && (args.length != 6)) {
+            final boolean hasDimension = args.length > 2 && args[args.length - 1].startsWith("--dimension=");
+            final int positionalCount = args.length - (hasDimension ? 1 : 0);
+            if ((positionalCount != 2) && (positionalCount != 6)) {
                 throw new IllegalArgumentException(
-                        "Usage: ConvertWorldToWpt input.world output.wpt|- [tileX tileZ tilesWide tilesDeep]");
+                        "Usage: ConvertWorldToWpt input.world output.wpt|- [tileX tileZ tilesWide tilesDeep]"
+                                + " [--dimension=overworld|nether|end]");
             }
+            final String dimensionName = hasDimension
+                    ? args[args.length - 1].substring("--dimension=".length())
+                    : "overworld";
+            final Dimension.Anchor anchor = switch (dimensionName) {
+                case "overworld" -> NORMAL_DETAIL;
+                case "nether" -> NETHER_DETAIL;
+                case "end" -> END_DETAIL;
+                default -> throw new IllegalArgumentException("Unknown dimension: " + dimensionName);
+            };
             initialisePlatform();
             final WorldIO reader = new WorldIO();
             try (InputStream input = Files.newInputStream(Path.of(args[0]))) {
                 reader.load(input);
             }
-            final Dimension dimension = reader.getWorld().getDimension(NORMAL_DETAIL);
+            final Dimension dimension = reader.getWorld().getDimension(anchor);
             if (dimension == null) {
-                throw new IllegalArgumentException("The project has no Overworld detail dimension.");
+                throw new IllegalArgumentException("The project has no detail dimension for " + dimensionName + ".");
             }
-            final TileArea area = args.length == 6
+            final TileArea area = positionalCount == 6
                     ? new TileArea(Integer.parseInt(args[2]), Integer.parseInt(args[3]),
                             Integer.parseInt(args[4]), Integer.parseInt(args[5]))
                     : TileArea.covering(dimension.getTileCoords());
@@ -145,7 +159,7 @@ public final class ConvertWorldToWpt extends AbstractTool {
 
         static TileArea covering(Set<Point> coordinates) {
             if (coordinates.isEmpty()) {
-                throw new IllegalArgumentException("The Overworld contains no tiles.");
+                throw new IllegalArgumentException("The selected dimension contains no tiles.");
             }
             int minX = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
             int maxX = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
