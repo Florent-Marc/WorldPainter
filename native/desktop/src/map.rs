@@ -3,8 +3,8 @@ use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, Sense, Stroke, Texture
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use worldpainter_terrain_core::{
-    Biome, Bounds, Brush, BrushShape, BrushTip, Material, MergeFields, MirrorAxis, Rotation,
-    Terrain, WorldDimension, TILE_SIZE,
+    Biome, Bounds, Brush, BrushFilter, BrushShape, BrushTip, Material, MergeFields, MirrorAxis,
+    Rotation, Terrain, WorldDimension, TILE_SIZE,
 };
 
 const SIZE: f32 = 512.0;
@@ -52,6 +52,7 @@ pub struct BrushSettings {
     pub tool: Tool,
     pub radius: u32,
     pub tip: BrushTip,
+    pub filter: BrushFilter,
     pub strength: f32,
     pub blend: u32,
     pub target: f32,
@@ -67,6 +68,7 @@ impl Default for BrushSettings {
             tool: Tool::Pan,
             radius: 16,
             tip: BrushTip::default(),
+            filter: BrushFilter::default(),
             strength: 8.0,
             blend: 65,
             target: 70.0,
@@ -438,12 +440,13 @@ impl Map {
             } else {
                 point
             };
-            if let Some(bounds) = self.terrain.dab_with_tip(
+            if let Some(bounds) = self.terrain.dab_filtered(
                 (at.x, at.y),
                 settings.radius,
                 strength,
                 brush,
                 settings.tip,
+                settings.filter,
             ) {
                 self.unsaved = true;
                 self.invalidate(bounds);

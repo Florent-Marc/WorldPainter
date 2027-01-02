@@ -11,7 +11,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use worldpainter_terrain_core::{
     Biome, BrushFalloff, BrushShape, ChunkArea, HillSettings, Material, MergeFields, MirrorAxis,
-    Rotation, Terrain, WorldDimension, MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
+    Rotation, Terrain, WaterFilter, WorldDimension, MAX_HEIGHT, MAX_SIDE, MIN_HEIGHT, TILE_SIZE,
 };
 
 const SETTINGS_KEY: &str = "desktop-prototype-v1";
@@ -724,6 +724,47 @@ impl Desktop {
                 egui::DragValue::new(&mut self.brush.radius)
                     .range(1..=128)
                     .prefix("Radius "),
+            );
+            let filter = &mut self.brush.filter;
+            let filtered = filter.altitude.is_some()
+                || filter.slope.is_some()
+                || filter.water != WaterFilter::Any;
+            ui.menu_button(
+                if filtered {
+                    "Filters (active)"
+                } else {
+                    "Filters"
+                },
+                |ui| {
+                    let mut use_altitude = filter.altitude.is_some();
+                    if ui.checkbox(&mut use_altitude, "Limit altitude").changed() {
+                        filter.altitude =
+                            use_altitude.then_some((MIN_HEIGHT as i16, MAX_HEIGHT as i16));
+                    }
+                    if let Some((min, max)) = &mut filter.altitude {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(min).range(MIN_HEIGHT as i16..=*max));
+                            ui.label("to");
+                            ui.add(egui::DragValue::new(max).range(*min..=MAX_HEIGHT as i16));
+                            ui.label("Y");
+                        });
+                    }
+                    let mut use_slope = filter.slope.is_some();
+                    if ui.checkbox(&mut use_slope, "Limit slope").changed() {
+                        filter.slope = use_slope.then_some((0, 90));
+                    }
+                    if let Some((min, max)) = &mut filter.slope {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(min).range(0..=*max).suffix("°"));
+                            ui.label("to");
+                            ui.add(egui::DragValue::new(max).range(*min..=90).suffix("°"));
+                        });
+                    }
+                    ui.separator();
+                    ui.radio_value(&mut filter.water, WaterFilter::Any, "Any water coverage");
+                    ui.radio_value(&mut filter.water, WaterFilter::Dry, "Dry ground only");
+                    ui.radio_value(&mut filter.water, WaterFilter::Submerged, "Underwater only");
+                },
             );
             let shapes = [
                 (BrushShape::Circle, "Circle"),

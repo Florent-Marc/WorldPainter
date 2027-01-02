@@ -146,6 +146,23 @@ pub struct BrushTip {
     pub falloff: BrushFalloff,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WaterFilter {
+    #[default]
+    Any,
+    Dry,
+    Submerged,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BrushFilter {
+    /// Inclusive altitude bounds in blocks.
+    pub altitude: Option<(i16, i16)>,
+    /// Inclusive slope bounds in degrees, between 0 and 90.
+    pub slope: Option<(u8, u8)>,
+    pub water: WaterFilter,
+}
+
 impl BrushTip {
     fn weight(self, dx: f32, dz: f32, radius: f32) -> f32 {
         let distance = match self.shape {
@@ -844,6 +861,19 @@ impl Terrain {
         brush: Brush,
         tip: BrushTip,
     ) -> Option<Bounds> {
+        self.dab_filtered((x, z), radius, strength, brush, tip, BrushFilter::default())
+    }
+
+    /// Apply a dab only to columns that match every enabled filter.
+    pub fn dab_filtered(
+        &mut self,
+        (x, z): (f32, f32),
+        radius: u32,
+        strength: f32,
+        brush: Brush,
+        tip: BrushTip,
+        filter: BrushFilter,
+    ) -> Option<Bounds> {
         self.stroke.as_ref()?;
         if !x.is_finite()
             || !z.is_finite()
@@ -855,6 +885,29 @@ impl Terrain {
         {
             return None;
         }
+        let altitude = if let Some((min, max)) = filter.altitude {
+            if min > max || f32::from(min) < MIN_HEIGHT || f32::from(max) > MAX_HEIGHT {
+                return None;
+            }
+            Some(encode(f32::from(min))..=encode(f32::from(max)))
+        } else {
+            None
+        };
+        let slope = if let Some((min, max)) = filter.slope {
+            if min > max || max > 90 {
+                return None;
+            }
+            let gradient = |degrees: u8| {
+                if degrees == 90 {
+                    f32::INFINITY
+                } else {
+                    f32::from(degrees).to_radians().tan()
+                }
+            };
+            Some(gradient(min)..=gradient(max))
+        } else {
+            None
+        };
         let r = radius as f32;
         let x_min = ((x - r).floor() as i32).max(0);
         let x_max = ((x + r).ceil() as i32).min(self.width as i32 - 1);
@@ -870,8 +923,20 @@ impl Terrain {
                 }
                 let (x, z) = (column as u32, row as u32);
                 let before = self.cell(x, z);
-                let mut after = before;
                 let height = decode(before.height);
+                let submerged = before.water != DRY && f32::from(before.water) > height;
+                if altitude
+                    .as_ref()
+                    .is_some_and(|range| !range.contains(&before.height))
+                    || (filter.water == WaterFilter::Dry && submerged)
+                    || (filter.water == WaterFilter::Submerged && !submerged)
+                    || slope
+                        .as_ref()
+                        .is_some_and(|range| !range.contains(&self.steepest_gradient(x, z, height)))
+                {
+                    continue;
+                }
+                let mut after = before;
                 let mix = strength.min(1.0) * falloff;
                 match brush {
                     Brush::Raise => after.height = encode(height + falloff * strength),
@@ -906,6 +971,22 @@ impl Terrain {
             include(&mut bounds, x, z);
         }
         bounds
+    }
+
+    fn steepest_gradient(&self, x: u32, z: u32, height: f32) -> f32 {
+        let mut steepest = 0.0_f32;
+        for row in z.saturating_sub(1)..=(z + 1).min(self.depth - 1) {
+            for column in x.saturating_sub(1)..=(x + 1).min(self.width - 1) {
+                let difference = (decode(self.cell(column, row).height) - height).abs();
+                let gradient = if column != x && row != z {
+                    difference * std::f32::consts::FRAC_1_SQRT_2
+                } else {
+                    difference
+                };
+                steepest = steepest.max(gradient);
+            }
+        }
+        steepest
     }
 
     fn average(&self, x: u32, z: u32) -> f32 {
@@ -1100,6 +1181,43 @@ fn decode(sample: u16) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn brush_filters_intersect_and_measure_slope_across_tile_edges() {
+        let mut terrain = Terrain::from_cells(131, 3, |x, z| Cell {
+            height: encode(match x {
+                0..=127 => 60.0,
+                _ => 75.0,
+            }),
+            material: Material::Automatic,
+            water: if z == 0 { 80 } else { DRY },
+            biome: Biome::Automatic,
+            woodland: 0,
+        });
+        let filter = BrushFilter {
+            altitude: Some((60, 60)),
+            slope: Some((0, 25)),
+            water: WaterFilter::Submerged,
+        };
+        terrain.begin_stroke();
+        terrain
+            .dab_filtered(
+                (127.5, 1.5),
+                6,
+                1.0,
+                Brush::Paint(Material::Sand),
+                BrushTip::default(),
+                filter,
+            )
+            .unwrap();
+        terrain.finish_stroke();
+        assert_eq!(terrain.material(126, 0), Some(Material::Sand));
+        assert_eq!(terrain.material(127, 0), Some(Material::Automatic));
+        assert_eq!(terrain.material(130, 0), Some(Material::Automatic));
+        assert_eq!(terrain.material(126, 1), Some(Material::Automatic));
+        terrain.undo().unwrap();
+        assert_eq!(terrain.material(126, 0), Some(Material::Automatic));
+    }
 
     #[test]
     fn scaling_interpolates_relief_and_preserves_categorical_fields() {

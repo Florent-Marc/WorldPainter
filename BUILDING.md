@@ -220,6 +220,10 @@ storage, PNG heightmaps and brush history. This crate has no UI dependency.
   The cursor shows its outline. Relief tools also offer **Linear edge**,
   **Smooth edge**, and **Hard edge** profiles. The hard edge applies full
   strength inside the footprint.
+- Use **Filters** while a brush is active to limit it by altitude, slope
+  in degrees, or water coverage. All active filters must match. Slope
+  uses the steepest angle to an adjacent column and is measured before
+  each dab.
 - Use **Save…** and enter an absolute path for the first save.
   Once a `.wpt` is open or saved, **Save** (Ctrl+S or Command+S) updates that
   project. **Save As…** writes to another path and asks before replacing an
